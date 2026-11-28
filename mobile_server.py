@@ -1126,13 +1126,17 @@ def _make_handler(db_path, req_log=None):
             path = parsed.path.rstrip("/") or "/"
             try:
                 if path == "/favicon.ico":
-                    # v5.6: browsers request this on every page load;
-                    # answer 204 instead of a 404 JSON so it does not
-                    # pollute the request log.
-                    self.send_response(204)
-                    self.send_header("Content-Length", "0")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
+                    # v5.6: browsers request this on every page load.
+                    # v6.39: answer with the brand mark (the same tile as the
+                    # home-screen icon); if it is missing, fall back to the old
+                    # empty 204 so nothing is logged as an error.
+                    if os.path.exists(os.path.join(ASSET_BASE, "icon-192.png")):
+                        self._serve_static("icon-192.png", "image/png")
+                    else:
+                        self.send_response(204)
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
                 elif path == "/":
                     self._serve_landing()
                 elif path == "/zxing.min.js":
