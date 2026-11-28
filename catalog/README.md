@@ -119,6 +119,24 @@ including eye/nasal/oral drops in the drug catalog.
   be sold as a whole pack, not a strip or pill. Tablet/capsule behavior stays
   unchanged.
 
+## Downloading the source dumps (v6.38)
+
+The dumps are not committed (see `.gitignore`); each machine fetches them once:
+
+```
+py catalog/fetch_dumps.py            # openFDA NDC archive (~27 MB), what the tests and the drug lookup need
+py catalog/fetch_dumps.py --all      # + Open Beauty Facts and Open Products Facts
+py catalog/fetch_dumps.py --force    # re-download even if the file exists
+py catalog/fetch_dumps.py --dry-run  # print the plan only
+```
+
+Files land in `catalog/`, are written to a `.part` file and renamed when
+complete, and are checked afterwards (the zip must open, the JSONL dumps must
+start with a `{`). Exit code 1 means something is missing or invalid, so a
+broken download is never mistaken for a ready one. Then build the catalog with
+`py catalog/build_reference_catalog.py` (no arguments = it downloads anything
+still missing and builds `reference_catalog.sqlite3`).
+
 ## Open reference research (v6.30)
 
 `open_reference_batch2_provenance.csv` contains two source-checked proposals, NOT an import file. Both remain `import_ready=False`; no live rows were inserted by this update. Preserve identifiers as text and keep this provenance with any later authorized data export.
