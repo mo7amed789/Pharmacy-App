@@ -498,6 +498,12 @@ class CoreTabsMixin:
         cbtns.addStretch(1)
         right.addLayout(cbtns)
         mid.addWidget(right_card)
+        # v6.38: the results table needs the room (it had ~690px for 8 columns,
+        # so the drug name and the price columns were cut). Search pane gets
+        # 3 shares, the cart 2, and both stay draggable.
+        mid.setStretchFactor(0, 5)
+        mid.setStretchFactor(1, 3)
+        mid.setSizes([800, 480])
         tab.addWidget(self._pos_split, 1)
 
         # Bottom Totals & Checkout Card

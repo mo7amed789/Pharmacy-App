@@ -102,7 +102,7 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.37 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.38 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -402,7 +402,7 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
                     content=str(text),
                     isClosable=True,
                     duration=2500,
-                    position=InfoBarPosition.TOP_RIGHT,
+                    position=InfoBarPosition.TOP,   # v6.38: centred at the top
                     parent=self,
                 )
             except Exception:
@@ -872,6 +872,14 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             want = Qt.Horizontal if width >= 1180 else Qt.Vertical
             if split.orientation() != want:
                 split.setOrientation(want)
+            # v6.38: give the results table ~63% of the pane so its eight
+            # columns fit without clipping (they were cut to ~690px). Qt
+            # re-distributes by size hints on every resize, so the ratio is
+            # re-applied here instead of once at build time.
+            span = split.width() if want == Qt.Horizontal else split.height()
+            if span > 320:
+                first = int(span * 0.63)
+                split.setSizes([first, max(0, span - first - split.handleWidth())])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

@@ -756,6 +756,7 @@ class StatCard(CardWidget):
         body.addWidget(self.lbl_sub)
         outer.addLayout(body, 1)
         self.recolor()
+        self._align_text()
 
     def set_values(self, value=None, sub=None):
         if value is not None:
@@ -765,16 +766,24 @@ class StatCard(CardWidget):
         self._align_text()
 
     def _align_text(self):
-        """Arabic values (and currency/numbers) sit on the right, Latin on the left."""
-        for lbl in (self.lbl_title, self.lbl_value, self.lbl_sub):
-            try:
-                if direction_for_text(lbl.text()) is None:
-                    lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                    lbl.setLayoutDirection(Qt.RightToLeft)
-                else:
-                    apply_text_direction(lbl)
-            except Exception:
-                pass
+        """Fixed KPI layout (v6.38): title and note on the RIGHT, figure on the LEFT.
+
+        Alignment used to follow the text's own direction, so a card whose value
+        was computed later ("…" -> "0") flipped its figure to the other side and
+        the dashboard ended up with cards that disagreed with each other. The
+        placement is now the same for every card, whatever the content is.
+        """
+        try:
+            # AlignAbsolute stops Qt from mirroring "right" inside an RTL page,
+            # which is what made the title look left-aligned on some cards.
+            self.lbl_title.setLayoutDirection(Qt.RightToLeft)
+            self.lbl_title.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+            self.lbl_value.setLayoutDirection(Qt.LeftToRight)
+            self.lbl_value.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter)
+            self.lbl_sub.setLayoutDirection(Qt.RightToLeft)
+            self.lbl_sub.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        except Exception:
+            pass
 
     def recolor(self, theme_name=None, accent=None):
         p = palette(theme_name, accent)
@@ -858,7 +867,32 @@ def _fit_table_columns(table):
     target = avail - 2
     stretch = tuple(c for c in getattr(table, "_fit_stretch", ()) if 0 <= c < n)
 
-    if total <= target:
+    # v6.38: every column keeps a readable minimum (numbers: the width their
+    # content needs; text: enough for a few characters and the header). If even
+    # those minimums do not fit, the table scrolls horizontally instead of
+    # squeezing the drug name and the prices into unreadable slivers.
+    floors = getattr(table, "_fit_floors", None) or {}
+    mins = []
+    for c in range(n):
+        floor = int(floors.get(c, 0))
+        # the first stretching column is the drug name: it needs real room, the
+        # rest can live at a legible minimum (numbers keep their content floor)
+        base = 168 if (stretch and c == stretch[0]) else 78
+        mins.append(max(base, floor))
+
+    # Excel-style behaviour: if the content genuinely needs more width than the
+    # table has, keep the content widths and show a horizontal scrollbar instead
+    # of clipping every cell.
+    natural = getattr(table, "_fit_natural", None) or {}
+    natural_ws = [max(mins[c], int(natural.get(c, 0))) for c in range(n)]
+    # never below the minimum, whatever branch runs next
+    ws = [max(ws[c], mins[c]) if ws[c] else mins[c] for c in range(n)]
+    total = sum(ws)
+    if sum(natural_ws) > target * 1.02:
+        ws = natural_ws
+    elif sum(mins) >= target:
+        ws = list(mins)
+    elif total <= target:
         extra = target - total
         if stretch:
             share = extra // len(stretch)
@@ -870,50 +904,41 @@ def _fit_table_columns(table):
         factor = float(target) / float(total)
         for i, w in enumerate(ws):
             if w > 0:
-                ws[i] = max(52, int(w * factor))
+                ws[i] = max(mins[i], int(w * factor))
+        name_col = stretch[0] if stretch else None
         guard = 0
-        while sum(ws) > target and guard < 200:
+        while sum(ws) > target and guard < 400:
             guard += 1
-            widest = ws.index(max(ws))
-            if ws[widest] <= 52:
+            # secondary columns give up their space first: the drug name and the
+            # prices are what the cashier reads, "الشكل"/"التركيز" can be tight.
+            candidates = [c for c in range(n)
+                          if ws[c] > mins[c] and c != name_col] or                          [c for c in range(n) if ws[c] > mins[c]]
+            if not candidates:
                 break
-            ws[widest] -= 4
+            widest = max(candidates, key=lambda c: ws[c])
+            ws[widest] -= min(8, ws[widest] - mins[widest])
+
+    # The drug-name column is what the cashier reads: give it the room it needs
+    # by taking it from the spare columns first, then from any leftover width.
+    if stretch:
+        name_col = stretch[0]
+        want = min(240, max(mins[name_col], 220))
+        for c in sorted(range(n), key=lambda c: -ws[c]):
+            deficit = want - ws[name_col]
+            if deficit <= 0:
+                break
+            if c == name_col or ws[c] <= mins[c]:
+                continue
+            take = min(deficit, ws[c] - mins[c])
+            ws[c] -= take
+            ws[name_col] += take
+        slack = target - sum(ws)
+        if slack > 0:
+            ws[name_col] += slack
 
     # v6.37: numeric columns (prices, quantities) must not be scaled below the
     # width of the widest value they hold — that is how a price ended up as
     # "1,234.…". Take the difference out of the stretch (text) columns instead.
-    floors = getattr(table, "_fit_floors", None) or {}
-    if floors:
-        # A column never needs more than a fair share of the table: with three
-        # price columns and a long catalog number, unbounded floors would push
-        # the drug-name column down to 52px. Numbers keep this much room, the
-        # name column keeps at least STAGE_MIN, and extremes stay on tooltips.
-        share_cap = max(72, int(target * 0.20))
-        text_min = max(96, min(150, int(target * 0.22)))
-        overflow = 0
-        for c, need in floors.items():
-            if not (0 <= c < n):
-                continue
-            want = min(need, share_cap)
-            if ws[c] < want:
-                overflow += want - ws[c]
-                ws[c] = want
-        if overflow:
-            stretch_only = tuple(c for c in stretch if c not in floors)
-            shrinkable = list(stretch_only or
-                              tuple(c for c in range(n) if c not in floors and ws[c] > 52))
-            guard = 0
-            while overflow > 0 and shrinkable and guard < 400:
-                guard += 1
-                widest = max(shrinkable, key=lambda c: ws[c])
-                floor = text_min if widest in stretch else 52
-                if ws[widest] <= floor:
-                    shrinkable = [c for c in shrinkable if c != widest]
-                    continue
-                take = min(8, overflow, ws[widest] - floor)
-                ws[widest] -= take
-                overflow -= take
-
     table._fit_busy = True
     try:
         for c, w in enumerate(ws):
@@ -966,7 +991,13 @@ def price_column_width(sample="9,999,999.99", padding=18, cap=135):
 
 
 def _record_number_floors(table, rows_values):
-    """Remember how wide each numeric column must be to show its widest value."""
+    """Remember how wide each column must be to show its widest value.
+
+    `_fit_floors`   : numeric columns — never squeezed below this (prices).
+    `_fit_natural`  : any column — the width its content actually needs, capped.
+                      When the natural widths do not fit the viewport the table
+                      scrolls horizontally instead of clipping text (v6.38).
+    """
     if not rows_values or len(rows_values) > 800:
         return
     try:
@@ -974,20 +1005,31 @@ def _record_number_floors(table, rows_values):
     except Exception:
         return
     widest = [""] * ncols
+    longest = [""] * ncols
     for vals in rows_values:
         for c, val in enumerate(vals[:ncols]):
             text = str(val if val is not None else "")
-            if text and text[0].isdigit() and len(text) > len(widest[c]):
-                widest[c] = text           # longest number-like value in the column
+            if not text:
+                continue
+            if text[0].isdigit() and len(text) > len(widest[c]):
+                widest[c] = text           # longest number-like value
+            if len(text) > len(longest[c]):
+                longest[c] = text          # longest anything
     try:
         fm = QFontMetrics(qfont(10))
         floors = {}
+        natural = {}
         for c, text in enumerate(widest):
             if text:
                 need = int(fm.horizontalAdvance(text)) + 14
                 if need > 52:
                     floors[c] = need
+        for c, text in enumerate(longest):
+            if text:
+                cap = 300 if c == 0 else 150
+                natural[c] = min(cap, int(fm.horizontalAdvance(text)) + 18)
         table._fit_floors = floors
+        table._fit_natural = natural
     except Exception:
         pass
 
@@ -1018,6 +1060,12 @@ def set_table_rows(table: TableWidget, rows_values, row_styles=None):
                 table.setItem(r_idx, c_idx, item)
     finally:
         table.setUpdatesEnabled(True)
+        # content changed -> column minimums changed: re-fit now so the widths
+        # match the data even when no resize follows (v6.38).
+        try:
+            _fit_table_columns(table)
+        except Exception:
+            pass
 
 
 def selected_row_index(table: TableWidget):
@@ -1180,9 +1228,19 @@ def _text_of(widget):
 
 
 def apply_text_direction(widget, text=None):
-    """Make one text widget flow Arabic->right, English->left."""
+    """Make one text widget flow Arabic->right, English->left.
+
+    A widget with the `bidiLocked` property is left alone: some fields must keep
+    a fixed direction (the login fields are Latin-only, so they stay LTR even
+    while their placeholder is Arabic).
+    """
     if not isinstance(widget, (QLabel, QLineEdit, QPlainTextEdit, QTextEdit)):
         return None
+    try:
+        if widget.property("bidiLocked"):
+            return None
+    except Exception:
+        pass
     s = _text_of(widget) if text is None else str(text)
     direction = direction_for_text(s)
     if direction is None:

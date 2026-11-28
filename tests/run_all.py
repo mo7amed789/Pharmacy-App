@@ -18,6 +18,9 @@ Runs, in order:
      whole catalog, not just the first 10,000 drugs.
   7. tests/test_theme_apply.py — v6.33: a theme switch restyles once, lazily,
      and does not repolish the whole window or rebuild every table.
+ 11. tests/test_rtl_layout.py — v6.38: RTL layout smoke test (login width and
+     hidden subtitles, LTR input fields, no clipped table headers/minimum
+     widths, dashboard card title-right/value-left, toast centred on top).
  10. tests/test_price_cells.py — v6.37: price cells show the whole amount
      (currency lives in the header) and keep a width that fits it.
   9. tests/test_python_sources.py — every tracked .py must parse (a leaked
@@ -55,7 +58,7 @@ def main():
                  "test_v68_harmony.py", "test_lazy_tabs.py",
                  "test_low_stock_full.py", "test_theme_apply.py",
                  "test_search_speed.py", "test_python_sources.py",
-                 "test_price_cells.py"):
+                 "test_price_cells.py", "test_rtl_layout.py"):
         results.append((name, run(name, [sys.executable,
                                          os.path.join("tests", name)])))
     print("\n===== SUMMARY =====")

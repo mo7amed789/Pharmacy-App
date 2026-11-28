@@ -123,8 +123,10 @@ class LoginWindow(QDialog):
         self.setWindowTitle("تسجيل الدخول — صيدلية المؤسسة")
         self.setLayoutDirection(Qt.RightToLeft)
         self.setStyleSheet(ui_theme.window_qss(self._theme, self._accent))
-        self.setMinimumSize(440, 490)
-        self.setMaximumSize(500, 560)
+        # v6.38: the brand line "Pharmacy Enterprise — صيدلية المؤسسة" was
+        # clipped at 440px, so the dialog starts wider and may grow further.
+        self.setMinimumSize(600, 470)
+        self.setMaximumSize(760, 620)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 18)
@@ -155,26 +157,39 @@ class LoginWindow(QDialog):
         lbl_ph.setStyleSheet(f"color: {self._pal['accent']};")
         body.addWidget(lbl_ph)
 
-        lbl_ver = BodyLabel("نظام إدارة الصيدلية — v6.37")
-        lbl_ver.setAlignment(Qt.AlignCenter)
-        body.addWidget(lbl_ver)
-
-        lbl_sub = CaptionLabel("لوحة تحكم • كاشير سريع • تنبؤ ذكي")
-        lbl_sub.setAlignment(Qt.AlignCenter)
-        body.addWidget(lbl_sub)
-
-        body.addSpacing(10)
-        body.addWidget(CaptionLabel("اسم المستخدم"))
+        # v6.38: the "نظام إدارة الصيدلية — vX" subtitle and the tagline line
+        # under it are hidden as requested; the version still shows in the
+        # window title and in the About/settings pages.
+        body.addSpacing(14)
+        lbl_user = CaptionLabel("اسم المستخدم")
+        lbl_user.setLayoutDirection(Qt.RightToLeft)
+        lbl_user.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        body.addWidget(lbl_user)
         self.e_user = LineEdit()
         self.e_user.setPlaceholderText("أدخل اسم المستخدم")
         self.e_user.setClearButtonEnabled(True)
-        self.e_user.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # v6.38: values are Latin ("admin"), so the field itself is LTR —
+        # typing starts at the left edge instead of at the right one.
+        self.e_user.setProperty("bidiLocked", True)
+        self.e_user.setLayoutDirection(Qt.LeftToRight)
+        self.e_user.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.e_user.setMinimumHeight(34)
         body.addWidget(self.e_user)
 
         body.addSpacing(4)
-        body.addWidget(CaptionLabel("كلمة المرور"))
+        lbl_pass = CaptionLabel("كلمة المرور")
+        lbl_pass.setLayoutDirection(Qt.RightToLeft)
+        lbl_pass.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        body.addWidget(lbl_pass)
         self.e_pass = PasswordLineEdit()
         self.e_pass.setPlaceholderText("أدخل كلمة المرور")
+        # LTR here too: the masked dots start at the left and the built-in
+        # show/hide eye action (trailing position) lands on the RIGHT edge,
+        # clear of the label instead of on top of it.
+        self.e_pass.setProperty("bidiLocked", True)
+        self.e_pass.setLayoutDirection(Qt.LeftToRight)
+        self.e_pass.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.e_pass.setMinimumHeight(34)
         self.e_pass.returnPressed.connect(self.try_login)
         body.addWidget(self.e_pass)
 
@@ -199,7 +214,7 @@ class LoginWindow(QDialog):
         body.addWidget(self.lbl_notice)
         body.addStretch(1)
 
-        ui_theme.fit_dialog_widget(self, 440, 470)
+        ui_theme.fit_dialog_widget(self, 600, 470)
         self.e_user.setFocus()
 
     def _show_notice(self, text):
