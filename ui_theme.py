@@ -11,7 +11,7 @@ import re
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QLayout, QSizePolicy
-from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QBrush
+from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QFontMetrics, QBrush
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -879,6 +879,41 @@ def _fit_table_columns(table):
                 break
             ws[widest] -= 4
 
+    # v6.37: numeric columns (prices, quantities) must not be scaled below the
+    # width of the widest value they hold — that is how a price ended up as
+    # "1,234.…". Take the difference out of the stretch (text) columns instead.
+    floors = getattr(table, "_fit_floors", None) or {}
+    if floors:
+        # A column never needs more than a fair share of the table: with three
+        # price columns and a long catalog number, unbounded floors would push
+        # the drug-name column down to 52px. Numbers keep this much room, the
+        # name column keeps at least STAGE_MIN, and extremes stay on tooltips.
+        share_cap = max(72, int(target * 0.20))
+        text_min = max(96, min(150, int(target * 0.22)))
+        overflow = 0
+        for c, need in floors.items():
+            if not (0 <= c < n):
+                continue
+            want = min(need, share_cap)
+            if ws[c] < want:
+                overflow += want - ws[c]
+                ws[c] = want
+        if overflow:
+            stretch_only = tuple(c for c in stretch if c not in floors)
+            shrinkable = list(stretch_only or
+                              tuple(c for c in range(n) if c not in floors and ws[c] > 52))
+            guard = 0
+            while overflow > 0 and shrinkable and guard < 400:
+                guard += 1
+                widest = max(shrinkable, key=lambda c: ws[c])
+                floor = text_min if widest in stretch else 52
+                if ws[widest] <= floor:
+                    shrinkable = [c for c in shrinkable if c != widest]
+                    continue
+                take = min(8, overflow, ws[widest] - floor)
+                ws[widest] -= take
+                overflow -= take
+
     table._fit_busy = True
     try:
         for c, w in enumerate(ws):
@@ -900,8 +935,66 @@ class _TableColumnFit(QObject):
         return False
 
 
+def price_cell(value):
+    """A price as table-cell text: full amount, thousands separators, no currency.
+
+    v6.37: cells used to hold money() ("1,234.50 ج.م"), which needs ~140px in a
+    column sized for a short price, so Qt elided the end and the user read
+    "1,234.… ج.م" with the decimals cut off. The currency now lives in the
+    column header (add "(ج.م)" there) and the cell carries the whole number.
+    """
+    try:
+        return format(float(value), ",.2f")
+    except Exception:
+        return "0.00"
+
+
+def price_column_width(sample="9,999,999.99", padding=18, cap=135):
+    """Width in pixels that fits a price like `sample` at the current font.
+
+    Capped so three price columns cannot squeeze the drug name off the table;
+    anything wider than the cap still shows in full on hover (tooltip).
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            return 110
+        fm = QFontMetrics(qfont(10))
+        return min(cap, int(fm.horizontalAdvance(sample)) + padding)
+    except Exception:
+        return 110
+
+
+def _record_number_floors(table, rows_values):
+    """Remember how wide each numeric column must be to show its widest value."""
+    if not rows_values or len(rows_values) > 800:
+        return
+    try:
+        ncols = max(len(r) for r in rows_values)
+    except Exception:
+        return
+    widest = [""] * ncols
+    for vals in rows_values:
+        for c, val in enumerate(vals[:ncols]):
+            text = str(val if val is not None else "")
+            if text and text[0].isdigit() and len(text) > len(widest[c]):
+                widest[c] = text           # longest number-like value in the column
+    try:
+        fm = QFontMetrics(qfont(10))
+        floors = {}
+        for c, text in enumerate(widest):
+            if text:
+                need = int(fm.horizontalAdvance(text)) + 14
+                if need > 52:
+                    floors[c] = need
+        table._fit_floors = floors
+    except Exception:
+        pass
+
+
 def set_table_rows(table: TableWidget, rows_values, row_styles=None):
     """Fast batch populate TableWidget without intermediate repaints."""
+    _record_number_floors(table, rows_values)
     table.setUpdatesEnabled(False)
     try:
         table.setRowCount(len(rows_values))
@@ -911,6 +1004,11 @@ def set_table_rows(table: TableWidget, rows_values, row_styles=None):
                 cell_text = str(val if val is not None else "")
                 item = QTableWidgetItem(cell_text)
                 item.setTextAlignment(cell_alignment(cell_text))
+                # v6.37: a cell narrower than its text is elided with "…" and the
+                # number becomes unreadable. Long values get the full text as a
+                # tooltip so nothing is ever hidden from the user.
+                if len(cell_text) >= 12:
+                    item.setToolTip(cell_text)
                 if fg_bg:
                     fg, bg = fg_bg
                     if fg:
@@ -934,8 +1032,17 @@ class DrugSearchTableWidget(TableWidget):
     """Reusable Excel-style sortable Fluent drug table shared across screens."""
 
     COLS = ("name", "ar", "strength", "form", "box", "strip", "pill", "stock")
-    HEADS = ("الدواء", "عربي", "التركيز", "الشكل", "سعر العلبة", "سعر الشريط", "سعر الحبة", "المخزون (علبة)")
-    WIDTHS = (165, 115, 85, 85, 90, 90, 90, 95)
+    # v6.37: the currency moved into the headers so the cell holds the whole
+    # amount instead of being elided to "1,234.… ج.م" in a 90px column.
+    HEADS = ("الدواء", "عربي", "التركيز", "الشكل",
+             "سعر العلبة (ج.م)", "سعر الشريط (ج.م)", "سعر الحبة (ج.م)", "المخزون (علبة)")
+    WIDTHS = (165, 115, 85, 85, 110, 110, 110, 95)   # fallback, see widths()
+
+    @classmethod
+    def widths(cls):
+        """Preferred column widths: price columns sized for a full amount."""
+        pw = price_column_width()
+        return (165, 115, 85, 85, pw, pw, pw, 95)
 
     drugActivated = Signal(dict)
 
@@ -948,7 +1055,7 @@ class DrugSearchTableWidget(TableWidget):
         self._sort_col = None
         self._sort_rev = False
 
-        configure_table(self, self.HEADS, self.WIDTHS, stretch_cols=(0,), min_height=min_height)
+        configure_table(self, self.HEADS, self.widths(), stretch_cols=(0,), min_height=min_height)
         self.horizontalHeader().sectionClicked.connect(self._on_header_click)
         self.cellDoubleClicked.connect(self._on_double_click)
 
@@ -965,9 +1072,9 @@ class DrugSearchTableWidget(TableWidget):
             d.get("trade_ar", ""),
             d.get("strength", ""),
             d.get("form", ""),
-            self._money(self._unit_price(d, "box")),
-            self._money(self._unit_price(d, "strip")) if "strip" in allowed else "—",
-            self._money(self._unit_price(d, "pill")) if "pill" in allowed else "—",
+            price_cell(self._unit_price(d, "box")),
+            price_cell(self._unit_price(d, "strip")) if "strip" in allowed else "—",
+            price_cell(self._unit_price(d, "pill")) if "pill" in allowed else "—",
             "%.1f" % d.get("stock_boxes", 0),
         )
 

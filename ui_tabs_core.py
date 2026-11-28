@@ -363,9 +363,9 @@ class CoreTabsMixin:
                 d.get("trade_ar", ""),
                 it["pack_level"],
                 it["qty_display"],
-                money(up),
-                money(_ld),
-                money(up * float(it["qty_display"]) - _ld),
+                ui_theme.price_cell(up),
+                ui_theme.price_cell(_ld),
+                ui_theme.price_cell(up * float(it["qty_display"]) - _ld),
                 "%.1f" % d.get("stock_boxes", 0),
             ))
             styles.append((p["muted"], p["row_alt"]) if held else None)
@@ -470,8 +470,11 @@ class CoreTabsMixin:
         self.tree_cart = TableWidget()
         ui_theme.configure_table(
             self.tree_cart,
-            ("الدواء", "عربي", "الوحدة", "الكمية", "سعر الوحدة", "خصم السطر", "الإجمالي", "المخزون"),
-            (150, 95, 65, 60, 85, 75, 95, 70),
+            ("الدواء", "عربي", "الوحدة", "الكمية",
+             "سعر الوحدة (ج.م)", "خصم السطر (ج.م)", "الإجمالي (ج.م)", "المخزون"),
+            (150, 95, 65, 60,
+             ui_theme.price_column_width(), ui_theme.price_column_width(),
+             ui_theme.price_column_width(), 70),
             stretch_cols=(0,),
             min_height=240,
         )
@@ -985,8 +988,9 @@ class CoreTabsMixin:
 
         self.tree_inv = TableWidget()
         cols = ("#", "الدواء", "عربي", "المادة الفعالة", "التركيز", "الشكل", "خصم الدواء",
-                "المخزون (علبة)", "الحد الأدنى", "سعر الشراء", "سعر البيع", "باركود")
-        widths = (45, 160, 115, 120, 80, 80, 85, 95, 85, 95, 95, 115)
+                "المخزون (علبة)", "الحد الأدنى", "سعر الشراء (ج.م)", "سعر البيع (ج.م)", "باركود")
+        widths = (45, 160, 115, 120, 80, 80, 85, 95, 85,
+                  ui_theme.price_column_width(), ui_theme.price_column_width(), 115)
         ui_theme.configure_table(self.tree_inv, cols, widths, stretch_cols=(1,), min_height=360)
         if not self.is_admin:
             self.tree_inv.setColumnHidden(9, True)
@@ -1034,7 +1038,8 @@ class CoreTabsMixin:
             rows.append((
                 d["id"], d["trade_en"], d.get("trade_ar", ""), d.get("scientific", ""),
                 d.get("strength", ""), d.get("form", ""), discount_label(d) or "—",
-                "%.1f" % sb, d["min_stock"], money(d["buy_price"]), money(d["sell_price"]), bc,
+                "%.1f" % sb, d["min_stock"],
+                ui_theme.price_cell(d["buy_price"]), ui_theme.price_cell(d["sell_price"]), bc,
             ))
             if sb <= d["min_stock"]:
                 styles.append((p["danger"], p["danger_bg"]))
