@@ -33,6 +33,29 @@ from qfluentwidgets import (
 )
 
 from app_helpers import ar_date, money, safe_float, safe_int, strict_float
+
+def _ltr(text):
+    """Isolate a Latin run (drug name + count) so bidi cannot reorder it.
+
+    Without this the paragraph-level bidi algorithm pushes "(13)" to the far end
+    of the Arabic sentence, so a name looks attached to the next fact.
+    U+2066 (LRI) ... U+2069 (PDI) is the standard embedding.
+    """
+    return "⁦%s⁩" % text
+
+
+def _movers_text(rows, empty="—", limit=3):
+    """One "name (n)" per line for a movers row, each name isolated LTR."""
+    parts = []
+    for r in (rows or [])[:limit]:
+        name = str(r.get("drug_name") or "—").strip() or "—"
+        try:
+            units = int(r.get("units") or 0)
+        except Exception:
+            units = 0
+        parts.append(_ltr("%s (%d)" % (name, units)))
+    return "\n".join(parts) if parts else empty
+
 from database import DB, allowed_units, unit_price
 import ui_dialogs as messagebox
 import ui_theme
@@ -1383,11 +1406,39 @@ class OpsTabsMixin:
         top.addStretch(1)
         tab.addWidget(top_card)
 
-        self.lbl_ai_summary = StrongBodyLabel("")
+        # v6.40: the summary used to be one five-line label where Arabic
+        # sentences and Latin drug names ran together, so the product names
+        # jumped to the wrong end of the line and the counts looked attached to
+        # the neighbouring sentence. Every fact now has its own row: Arabic
+        # label on the right, value on the left, names isolated LTR.
+        self.ai_summary_card = CardWidget()
+        sum_lay = QGridLayout(self.ai_summary_card)
+        sum_lay.setContentsMargins(14, 10, 14, 10)
+        sum_lay.setHorizontalSpacing(16)
+        sum_lay.setVerticalSpacing(6)
+        sum_lay.setColumnStretch(1, 1)
+        self.ai_sum_rows = {}
+        for row, (key, title) in enumerate((
+            ("fast", "الأسرع مبيعاً (30 يوماً)"),
+            ("slow", "الأبطأ — مخزون راكد"),
+            ("lowconf", "تنبؤ منخفض الثقة (أقل من 40%)"),
+        )):
+            k = StrongBodyLabel(title)
+            k.setLayoutDirection(Qt.RightToLeft)
+            k.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignTop)
+            v = BodyLabel("—")
+            v.setWordWrap(True)
+            v.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignTop)
+            sum_lay.addWidget(k, row, 0)
+            sum_lay.addWidget(v, row, 1)
+            self.ai_sum_rows[key] = v
+        tab.addWidget(self.ai_summary_card)
+
+        self.lbl_ai_summary = CaptionLabel("")
         self.lbl_ai_summary.setWordWrap(True)
         tab.addWidget(self.lbl_ai_summary)
 
-        self.lbl_ai_note = CaptionLabel(
+        self.lbl_ai_note = BodyLabel(
             "التنبؤ تقديري ويعتمد على مبيعاتك المسجلة فقط — كل ما تبيع أكتر، الدقة تزيد. "
             "مع تاريخ قليل تظهر ثقة منخفضة، وهذا مقصود: لا نريد أن يطلب البرنامج كميات كبيرة من تخمين ضعيف."
         )
@@ -1580,18 +1631,14 @@ class OpsTabsMixin:
         critical = [r for r in self.ai_reorder if r["urgency"] == "حرجة"]
         high = [r for r in self.ai_reorder if r["urgency"] == "عالية"]
         total_sold_30d = sum(f["units"] for f in fastest)
-        if total_sold_30d == 0:
-            fast_txt = "لا توجد مبيعات بعد"
-            slow_txt = "لا توجد مبيعات بعد — لا يمكن تحديد الراكد"
-        else:
-            fast_txt = ", ".join("%s (%d)" % (f["drug_name"], f["units"]) for f in fastest[:3]) or "لا توجد مبيعات بعد"
-            slow_txt = ", ".join("%s (%d)" % (s["drug_name"], s["units"]) for s in slowest[:3]) or "—"
         low_conf = [r for r in self.ai_reorder if r["daily_rate"] > 0 and r["confidence"] < 40]
+        self.ai_set_movers(
+            fastest if total_sold_30d else [],
+            slowest if total_sold_30d else [],
+            len(low_conf),
+        )
         self.lbl_ai_summary.setText(
-            "🧾 أصناف تحتاج طلب الآن: %d حرجة + %d عالية  |  💸 خسارة صلاحية متوقعة هذا الشهر: %s\n"
-            "⚡ الأسرع مبيعاً (30 يوم): %s\n🐢 الأبطأ (مخزون راكد): %s\n"
-            "⚠️ %d صنف بتنبؤ ثقة منخفضة (<40%%) — اعتمد على خبرتك قبل الطلب بكميات كبيرة."
-            % (len(critical), len(high), money(total_loss), fast_txt, slow_txt, len(low_conf))
+            "هذه الأرقام محسوبة تلقائياً من مبيعاتك المسجلة في آخر 30 يوماً — لا تُدخل أي رقم يدوياً."
         )
         try:
             self.ai_cards["critical"].set_values(str(len(critical)))
@@ -1608,6 +1655,23 @@ class OpsTabsMixin:
             self.lbl_ai_note.setText("⚠️ %d صنف بتنبؤ ثقة منخفضة (<40%%) — اعتمد على خبرتك قبل الطلب بكميات كبيرة." % len(low_conf))
         else:
             self.lbl_ai_note.setText("التنبؤ تقديري ويعتمد على مبيعاتك المسجلة فقط — كل ما تبيع أكتر، الدقة تزيد.")
+
+    def ai_set_movers(self, fastest, slowest, low_conf_count):
+        """Fill the summary rows (v6.40). Latin values go LTR + left-aligned so
+        the name and its count stay one readable unit; Arabic values stay RTL."""
+        def put(key, text):
+            lbl = getattr(self, "ai_sum_rows", {}).get(key)
+            if lbl is None:
+                return
+            lbl.setText(text)
+            # every value starts at the same x, so the column has one clean edge
+            latin = any("a" <= ch.lower() <= "z" for ch in text)
+            lbl.setLayoutDirection(Qt.LeftToRight if latin else Qt.RightToLeft)
+            lbl.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignTop)
+
+        put("fast", _movers_text(fastest, "لا توجد مبيعات مسجلة بعد"))
+        put("slow", _movers_text(slowest, "لا توجد مبيعات مسجلة بعد"))
+        put("lowconf", "لا يوجد" if not low_conf_count else "%d صنف" % int(low_conf_count))
 
     def ai_show_detail(self):
         idx = ui_theme.selected_row_index(self.tree_ai)
