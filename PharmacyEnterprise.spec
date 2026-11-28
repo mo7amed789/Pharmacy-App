@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('pharmacy.db', '.')],
+    datas=[('pharmacy.db', '.'), ('assets', 'assets')],
     hiddenimports=['PySide6.QtSvg', 'PySide6.QtXml', 'qfluentwidgets'],
     hookspath=[],
     hooksconfig={},
@@ -35,5 +35,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='NONE',
+    icon='assets/app.ico',
 )

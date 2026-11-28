@@ -102,7 +102,7 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.38 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.39 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -986,6 +986,13 @@ def main():
     qapp.setLayoutDirection(Qt.RightToLeft)
     ui_theme.install_auto_direction(qapp)
     qapp.setApplicationName("Pharmacy Enterprise")
+    # v6.39: brand mark as the window / taskbar icon, for every window and dialog
+    try:
+        _icon = ui_theme.app_icon()
+        if _icon is not None and not _icon.isNull():
+            qapp.setWindowIcon(_icon)
+    except Exception:
+        pass
 
     try:
         db = DB()

@@ -121,6 +121,10 @@ class LoginWindow(QDialog):
         ui_dialogs_set(self._theme, self._accent)
 
         self.setWindowTitle("تسجيل الدخول — صيدلية المؤسسة")
+        try:
+            self.setWindowIcon(ui_theme.app_icon())   # v6.39: brand mark
+        except Exception:
+            pass
         self.setLayoutDirection(Qt.RightToLeft)
         self.setStyleSheet(ui_theme.window_qss(self._theme, self._accent))
         # v6.38: the brand line "Pharmacy Enterprise — صيدلية المؤسسة" was

@@ -189,6 +189,33 @@ def font_scale_for(name):
     return FONT_SCALES.get(str(name or "normal"), 0)
 
 
+_APP_ICON = None
+
+
+def app_icon_path():
+    """Absolute path of the brand icon (assets/app.ico or its PNG fallback)."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    ico = os.path.join(base, "assets", "app.ico")
+    return ico if os.path.exists(ico) else os.path.join(base, "assets", "app-icon.png")
+
+
+def app_icon():
+    """The application icon (cached). Never raises; empty QIcon if missing."""
+    global _APP_ICON
+    if _APP_ICON is None:
+        try:
+            from PySide6.QtGui import QIcon
+            path = app_icon_path()
+            _APP_ICON = QIcon(path) if os.path.exists(path) else QIcon()
+        except Exception:
+            try:
+                from PySide6.QtGui import QIcon
+                _APP_ICON = QIcon()
+            except Exception:
+                _APP_ICON = None
+    return _APP_ICON
+
+
 def qfont(size=10, bold=False, family=None):
     """Return a configured QFont honoring current FONT_DELTA."""
     f = QFont(family or resolve_font_family(), max(8, int(size) + FONT_DELTA))
