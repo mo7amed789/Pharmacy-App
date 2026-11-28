@@ -61,3 +61,10 @@ remote_monitor.json
 # --- PyInstaller build output (the .spec file IS tracked) ---
 build/
 dist/
+
+# --- local scratch: never committed ---
+bench_tabs.py
+New Text Document.txt
+*.txt.orig
+# NDC reference archive (~100 MB), downloaded on demand at runtime
+catalog/drug-ndc-*.json.zip
