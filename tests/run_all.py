@@ -18,6 +18,8 @@ Runs, in order:
      whole catalog, not just the first 10,000 drugs.
   7. tests/test_theme_apply.py — v6.33: a theme switch restyles once, lazily,
      and does not repolish the whole window or rebuild every table.
+  9. tests/test_python_sources.py — every tracked .py must parse (a leaked
+     markdown fence / HTML escaping once disabled the search index silently).
   8. tests/test_search_speed.py — v6.36: the search index is built in the
      background and no query (including a misspelled one) blocks the UI.
 
@@ -50,7 +52,7 @@ def main():
     for name in ("test_v57.py", "test_v58.py", "test_server_v57.py",
                  "test_v68_harmony.py", "test_lazy_tabs.py",
                  "test_low_stock_full.py", "test_theme_apply.py",
-                 "test_search_speed.py"):
+                 "test_search_speed.py", "test_python_sources.py"):
         results.append((name, run(name, [sys.executable,
                                          os.path.join("tests", name)])))
     print("\n===== SUMMARY =====")
