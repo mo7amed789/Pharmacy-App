@@ -155,7 +155,7 @@ class LoginWindow(QDialog):
         lbl_ph.setStyleSheet(f"color: {self._pal['accent']};")
         body.addWidget(lbl_ph)
 
-        lbl_ver = BodyLabel("نظام إدارة الصيدلية — v6.30")
+        lbl_ver = BodyLabel("نظام إدارة الصيدلية — v6.36")
         lbl_ver.setAlignment(Qt.AlignCenter)
         body.addWidget(lbl_ver)
 

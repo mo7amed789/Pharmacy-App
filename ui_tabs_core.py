@@ -210,7 +210,8 @@ class CoreTabsMixin:
         try:
             self.lbl_dash_date.setText("اليوم: %s  •  اضغط على أي بطاقة للانتقال لتبويبها" % ar_date(date.today()))
             r = self.db.report_daily()
-            low = self.db.low_stock()
+            low = self.db.low_stock(limit=8)
+            low_count = self.db.low_stock_count()
             exp30 = self.db.near_expiry(30)
             _rows, _tc, ts = self.db.report_inventory_value()
             self._kick_dash_ai()
@@ -220,7 +221,7 @@ class CoreTabsMixin:
                 "profit": money(r["net_profit"]),
                 "cash": money(r["cash"]),
                 "invoices": str(r["count"]),
-                "low": str(len(low)),
+                "low": str(low_count),
                 "expiry": str(len(exp30)),
                 "critical": crit_text,
                 "inv_value": money(ts),
@@ -1486,11 +1487,16 @@ class CoreTabsMixin:
         self.inv_refresh()
 
     def show_shortages(self):
-        rows = self.db.low_stock()
-        lines = ["قائمة النواقص (%d صنف):\n" % len(rows)]
-        for d in rows:
+        # v6.32: the list now covers the whole catalog, so count in SQL and
+        # fetch only what fits in the viewer (50k lines would freeze it).
+        total = self.db.low_stock_count()
+        shown = self.db.low_stock(limit=300)
+        lines = ["قائمة النواقص (%d صنف):\n" % total]
+        for d in shown:
             lines.append("- %s %s — المخزون %.1f علبة، الحد الأدنى %s" % (d["trade_en"], d.get("strength", ""), d.get("stock_boxes", 0), d["min_stock"]))
-        if not rows:
+        if total > len(shown):
+            lines.append("\n… و %d صنف آخر. لعرضهم كاملين استخدم تبويب المخزون أو تصدير CSV." % (total - len(shown)))
+        if not total:
             lines.append("لا توجد نواقص حالياً ✅")
         messagebox.TextViewerDialog(self, "قائمة النواقص", "\n".join(lines)).exec()
 

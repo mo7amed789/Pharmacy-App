@@ -111,3 +111,72 @@ def qr_url_with_pin(url, pin):
     if base and len(value) == 6 and value.isdigit():
         return base + "#pin=" + value
     return base
+
+
+def start_hang_watchdog(log_path, stall_seconds=2.5, max_reports=6):
+    """Record the main thread's stack when the UI thread stalls.
+
+    v6.35: a frozen window used to vanish into "python.exe stopped
+    responding" with nothing in the logs, so there was no way to tell what
+    blocked. The UI thread calls beat() on a QTimer; when the beat stops for
+    `stall_seconds`, this thread writes the live stack trace of the UI thread
+    (plus any other thread holding a lock in the same file) to the startup
+    log. Overhead is one dict write per beat and a wake-up every 0.5s.
+
+    Returns the `beat` callable to be wired to a QTimer, or None on failure.
+    """
+    import sys
+    import threading
+    import time
+    import traceback
+
+    state = {"beat": time.monotonic(), "reports": 0}
+    main_ident = threading.main_thread().ident
+    stopped = threading.Event()
+
+    def beat():
+        state["beat"] = time.monotonic()
+
+    def _log(text):
+        try:
+            with open(log_path, "a", encoding="utf-8", errors="replace") as f:
+                f.write(text)
+        except Exception:
+            pass
+
+    def loop():
+        while not stopped.wait(0.5):
+            stalled = time.monotonic() - state["beat"]
+            if stalled < stall_seconds:
+                continue
+            if state["reports"] >= max_reports:
+                stopped.set()
+                return
+            state["reports"] += 1
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            _log("\n%s UI STALLED %.1fs — stack of the UI thread:\n" % (stamp, stalled))
+            frames = sys._current_frames()
+            frame = frames.get(main_ident)
+            if frame is not None:
+                try:
+                    _log("".join(traceback.format_stack(frame)))
+                except Exception:
+                    pass
+            for ident, fr in frames.items():
+                if ident == main_ident:
+                    continue
+                try:
+                    top = traceback.format_stack(fr)[-1:]
+                except Exception:
+                    continue
+                if top and ("sqlite" in top[0] or "lock" in top[0] or "subprocess" in top[0]):
+                    _log("--- other thread holding work:\n" + "".join(top))
+            _log("--- end of stall report\n")
+            # avoid stacking reports for the same stall
+            state["beat"] = time.monotonic()
+
+    try:
+        threading.Thread(target=loop, name="hang-watchdog", daemon=True).start()
+    except Exception:
+        return None
+    return beat

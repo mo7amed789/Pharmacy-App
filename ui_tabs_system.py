@@ -388,7 +388,7 @@ class SystemTabsMixin:
         except Exception:
             pass
 
-    def _mobile_update_url_list(self):
+    def _mobile_update_url_list(self, force=False):
         try:
             if not hasattr(self, "txt_mobile_urls"):
                 return
@@ -400,6 +400,13 @@ class SystemTabsMixin:
                     urls = []
             if not urls:
                 urls = [{"ip": "—", "label": "لا توجد شبكة", "adapter": "", "url": "لا يوجد عنوان شبكة — تأكد من اتصال الكمبيوتر بالواي فاي"}]
+            # v6.35: the 3s live tick recreated every copy button on each pass,
+            # piling up deleted widgets for minutes — that churn is what froze
+            # the window. Rebuild only when the address list actually changed.
+            signature = tuple((u["ip"], u["url"]) for u in urls)
+            if not force and signature == getattr(self, "_url_list_sig", None):
+                return
+            self._url_list_sig = signature
             self.txt_mobile_urls.setPlainText("\n".join("%s  (%s)" % (u["url"], u["label"]) for u in urls))
             while self._url_btns_layout.count():
                 item = self._url_btns_layout.takeAt(0)

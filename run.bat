@@ -1,12 +1,18 @@
 @echo off
-REM Pharmacy Enterprise v6.6 — launcher for Windows
-REM Verified launcher on this PC is `py` (Python 3.11.2 via the py launcher).
-REM `python` is NOT on PATH here, so there is no fallback to it:
-REM falling through to `python` only showed the confusing
-REM "Python was not found / Microsoft Store" message.
-REM Stdlib only — no venv, no pip install needed.
+REM Pharmacy Enterprise — launcher for Windows
+REM The UI uses PySide6 + PySide6-Fluent-Widgets, so it needs the local .venv.
+REM Create it once with:  py -3 -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt
 cd /d "%~dp0"
-py availability_launcher.py
+
+set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PY%" (
+  echo لم يتم العثور على البيئة الافتراضية .venv
+  echo شغّل مرة واحدة:  py -3 -m venv .venv ^&^& .venv\Scripts\python -m pip install -r requirements.txt
+  pause
+  exit /b 1
+)
+
+"%PY%" availability_launcher.py
 if errorlevel 1 (
   echo.
   echo حدث خطأ اثناء التشغيل. راجع ملف error.log

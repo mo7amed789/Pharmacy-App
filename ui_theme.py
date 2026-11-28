@@ -35,6 +35,7 @@ from qfluentwidgets import (
     SmoothScrollArea,
     TableWidget,
     Theme,
+    qconfig,
     setTheme,
     setThemeColor,
 )
@@ -313,17 +314,39 @@ def apply_win11_window_style(win, theme_name=None, accent=None):
         pass
 
 
-def apply_qt_theme(app, theme_name="dark", accent="teal", font_scale=0):
-    """Apply Fluent theme, accent color, RTL direction, and base typography."""
+def apply_qt_theme(app, theme_name="dark", accent="teal", font_scale=0, lazy=True):
+    """Apply Fluent theme, accent color, RTL direction, and base typography.
+
+    v6.33: `lazy=True` asks Fluent to restyle only the widgets that are on
+    screen and to mark the rest dirty; they restyle themselves on their next
+    paint (qfluentwidgets' DirtyStyleSheetWatcher). Switching theme used to
+    restyle all ~780 registered Fluent widgets twice (once for setTheme, once
+    for setThemeColor) and froze the window for ~2.5s. Both calls must stay
+    lazy, otherwise each one pays the full pass.
+    """
     global _LAST_THEME, _LAST_ACCENT
     _LAST_THEME = theme_name if theme_name in PALETTES else "dark"
     _LAST_ACCENT = accent if accent in ACCENTS else "teal"
     set_font_scale(font_scale)
     fam = resolve_font_family()
     p = palette(_LAST_THEME, _LAST_ACCENT)
+    fluent_theme = Theme.DARK if _LAST_THEME == "dark" else Theme.LIGHT
 
-    setTheme(Theme.DARK if _LAST_THEME == "dark" else Theme.LIGHT)
-    setThemeColor(p["accent"])
+    if lazy:
+        # v6.33: setTheme() and setThemeColor() each run a full restyle pass,
+        # so calling both paid for the visible widgets twice. Set both values
+        # on the config, then restyle exactly once.
+        try:
+            from qfluentwidgets.common.style_sheet import updateStyleSheet
+            qconfig.set(qconfig.themeMode, fluent_theme, False)
+            qconfig.set(qconfig.themeColor, QColor(p["accent"]), False)
+            updateStyleSheet(lazy=True)
+        except Exception:
+            setTheme(fluent_theme, lazy=True)
+            setThemeColor(p["accent"], lazy=True)
+    else:
+        setTheme(fluent_theme)
+        setThemeColor(p["accent"])
 
     if app is not None:
         try:

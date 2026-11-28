@@ -63,11 +63,24 @@ def edit_distance(a, b, limit):
 class Index:
     """In-memory index of normalized names. Build once, query many times."""
 
-    def __init__(self, rows):
+    def __init__(self, rows=None):
         # rows: iterable of (id, trade_en, trade_ar, scientific, company)
         self.ids, self.names, self.compacts, self.full = [], [], [], []
         self.vocab = {}          # word -> set(row index), from trade names only
-        for i, (rid, en, ar, sci, comp) in enumerate(rows):
+        self._by_len = {}
+        self._by_init = {}
+        self._by_last = {}
+        self._near = {}
+        self._result_cache = {}
+        self._ready = False
+        if rows:
+            self.add_rows(rows)
+            self.finish()
+
+    def add_rows(self, rows):
+        """Add rows to the index (v6.36: lets the builder work in chunks)."""
+        for (rid, en, ar, sci, comp) in rows:
+            i = len(self.ids)
             nm = normalize(en) + " | " + normalize(ar)
             self.ids.append(rid)
             self.names.append(nm)
@@ -75,7 +88,24 @@ class Index:
             self.full.append(compact(nm + " " + str(sci or "") + " " + str(comp or "")))
             for w in set(words(en) + words(ar)):
                 self.vocab.setdefault(w, set()).add(i)
+
+    def finish(self):
+        """Build the lookup buckets once all rows are in."""
+        # v6.36: bucket the vocabulary by length and by first/last letter.
+        # The typo path used to run edit_distance against every word in the
+        # catalog (~50k) for each token — half a second per misspelled query.
+        self._by_len = {}
+        self._by_init = {}
+        self._by_last = {}
+        for w in self.vocab:
+            self._by_len.setdefault(len(w), []).append(w)
+            if w:
+                self._by_init.setdefault(w[0], []).append(w)
+                self._by_last.setdefault(w[-1], []).append(w)
         self._near = {}
+        self._result_cache = {}
+        self._ready = True
+        return self
 
     def _near_words(self, tok):
         """Vocabulary words within the typo limit of tok (cached per token)."""
@@ -84,11 +114,26 @@ class Index:
             return hit
         lim = max_typos(len(tok))
         out = []
-        for w in self.vocab:
-            if abs(len(w) - len(tok)) <= lim and (w[0] == tok[0] or lim >= 2 or w[-1] == tok[-1]):
-                d = edit_distance(tok, w, lim)
-                if d <= lim:
-                    out.append((w, d))
+        # candidate words only: same length window, and either the same first
+        # letter or (for wider typo budgets) the same last letter.
+        cands = set()
+        for ln in range(max(1, len(tok) - lim), len(tok) + lim + 1):
+            cands.update(self._by_len.get(ln, ()))
+        if cands and len(cands) > 2000:
+            firsts = self._by_init.get(tok[0], ()) if tok else ()
+            lasts = self._by_last.get(tok[-1], ()) if tok else ()
+            filtered = set(firsts) | set(lasts)
+            narrowed = cands & filtered if filtered else cands
+            if narrowed:
+                cands = narrowed
+        for w in cands:
+            if not w:
+                continue
+            if lim < 2 and w[0] != tok[0] and w[-1] != tok[-1]:
+                continue
+            d = edit_distance(tok, w, lim)
+            if d <= lim:
+                out.append((w, d))
         if len(self._near) > 500:
             self._near.clear()
         self._near[tok] = out
@@ -96,6 +141,19 @@ class Index:
 
     def search(self, query, limit=100):
         """Return row ids, best first: exact/prefix, then contains, then all words, then typo-tolerant."""
+        # v6.36: the same query is re-run constantly (typing, then deleting a
+        # letter). The index is immutable, so cache the id list per query.
+        cache_key = (normalize(query).strip(), int(limit))
+        hit = self._result_cache.get(cache_key)
+        if hit is not None:
+            return list(hit)
+        result = self._search(query, limit)
+        if len(self._result_cache) > 256:
+            self._result_cache.clear()
+        self._result_cache[cache_key] = list(result)
+        return result
+
+    def _search(self, query, limit=100):
         qn = normalize(query).strip()
         toks = words(query)
         if not toks:
@@ -153,10 +211,26 @@ class Index:
                 if i not in scored:
                     put(i, 3, dist[i])
             if not scored and len(toks) == 1 and len(qc) > 3:
+                # v6.36: last-ditch scan compared the query against the head of
+                # every one of the ~55k compacts (~2s on a misspelled query, a
+                # frozen window while typing). Bound it: skip rows whose length
+                # cannot match, stop at `budget` comparisons or when we have
+                # enough hits, and stop early once results are found.
                 lim = max_typos(len(qc))
+                budget = 4000
+                tries = 0
                 for i, c in enumerate(self.compacts):
+                    if not c or abs(len(c) - len(qc)) > (lim * 3 + 4):
+                        continue
+                    if lim < 2 and c[0] != qc[0]:
+                        continue
+                    tries += 1
                     head = c[:len(qc) + lim]
                     if edit_distance(qc, head, lim) <= lim:
                         put(i, 3, 1)
+                        if len(scored) >= limit:
+                            break
+                    if tries >= budget:
+                        break
         order = sorted(scored, key=lambda i: (scored[i][0], scored[i][1], self.names[i]))
         return [self.ids[i] for i in order[:limit]]

@@ -102,14 +102,15 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.30 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.36 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
             QApplication.instance(), self.theme_name, self.ui_accent, self.ui_font_delta
         )
         ui_dialogs.set_theme(self.theme_name, self.ui_accent)
-        self.setStyleSheet(ui_theme.window_qss(self.theme_name, self.ui_accent))
+        self._theme_qss_ver = 1
+        self._theme_qss = ui_theme.window_qss(self.theme_name, self.ui_accent)
         ui_theme.setup_main_window_geometry(self, db)
         ui_theme.install_screen_fit(self)
         ui_theme.apply_win11_window_style(self, self.theme_name, self.ui_accent)
@@ -175,6 +176,20 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         self.build_dashboard(self._tab_widgets[0])
         self._tab_built[0] = True
         self.stackedWidget.currentChanged.connect(self._on_tab_changed)
+        # First page + the two strips get the theme stylesheet now; the other
+        # pages are stamped when they are first shown (see _after_tab_shown).
+        QTimer.singleShot(0, self._stamp_theme_qss)
+
+        # v6.31/v6.35: prebuild the everyday pages one per event-loop turn so
+        # the first click on them is instant, but keep the two heavy ones
+        # (Settings 7 ≈580ms, Mobile 9 ≈720ms) on demand — building them right
+        # after login was what pushed startup past five seconds, which Windows
+        # reports as "not responding".
+        self._prebuild_queue = [
+            i for i in (4, 6, 5, 8, 3, 1, 2)
+            if i not in hidden and not self._tab_built.get(i)
+        ]
+        QTimer.singleShot(1200, self._prebuild_next)
 
         # The navigation panel reports its full stack height as a hard minimum,
         # which would push the window past short screens. It scrolls on its own,
@@ -194,6 +209,26 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         self._live_timer.setInterval(3000)
         self._live_timer.timeout.connect(self._safe_live_tick)
         self._live_timer.start()
+
+        # v6.36: build the 55k-drug search index in the background, so the
+        # first POS search is instant instead of freezing the window for ~3s.
+        # Delayed a little so it does not compete with the first paint, the
+        # tab prebuild and the update check all at once.
+        QTimer.singleShot(2500, self._warm_search_index_later)
+
+        # v6.35: if the UI thread ever stalls for more than 2.5s, write its
+        # stack to startup.log instead of freezing silently.
+        try:
+            from app_helpers import start_hang_watchdog
+            import os as _os
+            beat = start_hang_watchdog(_os.path.join(BASE, "startup.log"))
+            if beat is not None:
+                self._hang_beat = QTimer(self)
+                self._hang_beat.setInterval(250)
+                self._hang_beat.timeout.connect(beat)
+                self._hang_beat.start()
+        except Exception:
+            self._hang_beat = None
 
         self.update_topbar()
         self.refresh_dashboard()
@@ -343,7 +378,13 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
                 pass
         self.show_banner("العرض الآن: " + label, "info")
 
-    def show_banner(self, text, kind="info"):
+    def show_banner(self, text, kind="info", toast=True):
+        """Update the status strip, and (default) raise an InfoBar toast.
+
+        v6.34: `toast=False` repaints the strip without a second popup. The
+        theme switch used to pop the same message twice: once from
+        apply_theme_now and again from the deferred _refresh_after_theme.
+        """
         self._banner_kind = kind
         fg, bg = ui_theme.status_colors(kind, self.theme_name, self.ui_accent)
         if hasattr(self, "banner"):
@@ -353,7 +394,7 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             self._banner_wrap.setStyleSheet(
                 f"background-color: {bg}; border-bottom: 1px solid {ui_theme.palette(self.theme_name, self.ui_accent)['border']};"
             )
-        if kind in ("success", "error"):
+        if toast and kind in ("success", "error"):
             try:
                 fn = InfoBar.success if kind == "success" else InfoBar.error
                 fn(
@@ -396,20 +437,31 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             pass
 
     def _debounce(self, key, ms, fn):
-        prev = self._debounce_timers.get(key)
-        if prev is not None:
-            prev.stop()
-        t = QTimer(self)
-        t.setSingleShot(True)
+        """Restart one timer per key.
+
+        v6.36: this used to create a fresh QTimer on every keystroke and keep
+        it (parented to the window) forever, so typing in a search box left a
+        trail of stopped timers behind. One timer per key, reconnected.
+        """
+        t = self._debounce_timers.get(key)
+        if t is not None:
+            try:
+                t.stop()
+                t.timeout.disconnect()
+            except Exception:
+                pass
+        else:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            self._debounce_timers[key] = t
         t.timeout.connect(fn)
-        self._debounce_timers[key] = t
         t.start(ms)
 
     # ---------- Theme & Customization ----------
     def toggle_theme(self):
         self.apply_theme_now("dark" if self.theme_name == "light" else "light")
 
-    def apply_theme_now(self, theme_name, accent=None, font_scale=None):
+    def apply_theme_now(self, theme_name, accent=None, font_scale=None, notify=True):
         self.theme_name = theme_name
         if accent is not None:
             self.ui_accent = accent if accent in ui_theme.ACCENTS else "teal"
@@ -423,7 +475,9 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             QApplication.instance(), theme_name, self.ui_accent, self.ui_font_delta
         )
         ui_dialogs.set_theme(theme_name, self.ui_accent)
-        self.setStyleSheet(ui_theme.window_qss(theme_name, self.ui_accent))
+        self._theme_qss_ver = getattr(self, "_theme_qss_ver", 0) + 1
+        self._theme_qss = ui_theme.window_qss(theme_name, self.ui_accent)
+        self._stamp_theme_qss()
         ui_theme.apply_win11_window_style(self, theme_name, self.ui_accent)
 
         if hasattr(self, "btn_theme"):
@@ -433,17 +487,109 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         for group in ("dash_cards", "rep_cards", "ai_cards"):
             for card in getattr(self, group, {}).values():
                 card.recolor(theme_name, self.ui_accent)
-        self.show_banner(self.banner.text(), getattr(self, "_banner_kind", "info"))
-        self.refresh_dashboard()
+        if notify:
+            # apply_customization passes notify=False and shows one message of
+            # its own, so the user does not get two toasts for one click.
+            self.show_banner(
+                "تم تطبيق المظهر %s ✅" % ("الداكن" if theme_name == "dark" else "الفاتح"),
+                "success")
+        # v6.33: repainting the tables and re-reading them from the DB is not
+        # needed to show the new colours, and it cost ~290ms on top of the
+        # restyle. Let the window paint the new theme first, then refresh.
+        QTimer.singleShot(0, self._refresh_after_theme)
+
+    def _warm_search_index_later(self):
         try:
-            self.inv_refresh()
+            self.db.warm_search_index()
         except Exception:
             pass
-        self.show_banner("تم تطبيق المظهر %s ✅" % ("الداكن" if theme_name == "dark" else "الفاتح"), "success")
+
+    def _stamp_theme_qss(self, page=None):
+        """Apply the theme stylesheet to what is on screen, not to the window.
+
+        Setting this stylesheet on the FluentWindow makes Qt re-polish every
+        widget it contains (~330ms here, on every theme switch). The rules are
+        generic (QDialog, QScrollArea, muted labels, separator frames, input
+        padding), so applying them per page costs ~50ms and the page carries a
+        version stamp: `_after_tab_shown` stamps the others the first time
+        they are opened. Dialogs style themselves in ui_dialogs.
+        """
+        qss = getattr(self, "_theme_qss", None)
+        if not qss:
+            return
+        ver = getattr(self, "_theme_qss_ver", 0)
+        targets = []
+        if page is not None:
+            targets.append(page)
+        else:
+            try:
+                targets.append(self.stackedWidget.currentWidget())
+            except Exception:
+                pass
+            targets.extend([getattr(self, "topbar", None),
+                            getattr(self, "_banner_wrap", None)])
+        for w in targets:
+            if w is None:
+                continue
+            try:
+                w.setStyleSheet(qss)
+                w.setProperty("theme_qss_ver", ver)
+            except Exception:
+                pass
+
+    def _refresh_after_theme(self):
+        """Repaint the row colours of the page in view only.
+
+        v6.33: a theme switch used to rebuild the dashboard AND the whole
+        inventory table (~340ms of DB + table work) no matter which tab was
+        open — and the user is normally on Settings when they toggle the
+        theme, so all of it was invisible. Tabs that paint their own coloured
+        rows are marked stale and refresh themselves when opened.
+        """
+        try:
+            # repaint the strip only: the success toast already fired in
+            # apply_theme_now, a second one here showed the same text twice
+            self.show_banner(self.banner.text(), getattr(self, "_banner_kind", "info"),
+                             toast=False)
+        except Exception:
+            pass
+        cur = self._current_tab_index()
+        try:
+            if cur == 0:
+                self.refresh_dashboard()
+            elif cur == 2:
+                self.inv_refresh()
+            elif cur == 8:
+                self.ai_refresh()
+            elif cur == 9:
+                self.mobile_refresh()
+        except Exception:
+            pass
+        # tab 0 and tab 9 already refresh on every visit; only 2 and 8 need
+        # to remember that their rows are still painted in the old palette.
+        self._theme_stale_tabs = set(getattr(self, "_theme_stale_tabs", set())) | {2, 8}
+        self._theme_stale_tabs.discard(cur)
+        try:
+            self.update_topbar()
+        except Exception:
+            pass
+
+    def _refresh_if_theme_stale(self, idx):
+        stale = getattr(self, "_theme_stale_tabs", None)
+        if not stale or idx not in stale:
+            return
+        stale.discard(idx)
+        try:
+            if idx == 2:
+                self.inv_refresh()
+            elif idx == 8:
+                self.ai_refresh()
+        except Exception:
+            pass
 
     def apply_customization(self, accent, font_size_name, dash_cards, alerts_top):
         delta = ui_theme.font_scale_for(font_size_name)
-        self.apply_theme_now(self.theme_name, accent=accent, font_scale=delta)
+        self.apply_theme_now(self.theme_name, accent=accent, font_scale=delta, notify=False)
         self.ui_dash_cards = ",".join(dash_cards)
         self.db.set_setting("ui_dash_cards", self.ui_dash_cards)
         self.ui_alerts_top = bool(alerts_top)
@@ -482,6 +628,47 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             except Exception:
                 pass
 
+    def _prebuild_next(self):
+        """Build one not-yet-built page, then yield to the event loop again."""
+        queue = getattr(self, "_prebuild_queue", None)
+        if not queue:
+            return
+        idx = queue.pop(0)
+        try:
+            self._ensure_tab(idx)
+        except Exception:
+            pass
+        if queue:
+            QTimer.singleShot(120, self._prebuild_next)
+
+    def switchTo(self, interface):
+        """FluentWindow.switchTo with the 250ms slide-in dropped on fast hops.
+
+        The stock animation re-composites the whole page every frame. When the
+        user is clicking through tabs quickly that turns into visible lag, and
+        the animation is worth nothing anyway — so a hop that follows another
+        within 350ms switches instantly.
+        """
+        import time as _t
+        now = _t.monotonic()
+        rapid = (now - getattr(self, "_last_switch_at", 0.0)) < 0.35
+        self._last_switch_at = now
+        if not rapid:
+            return super().switchTo(interface)
+        stack = self.stackedWidget
+        ani = getattr(stack, "_ani", None)
+        if ani is not None:
+            try:
+                ani.stop()
+            except Exception:
+                pass
+        was = stack.isAnimationEnabled()
+        stack.setAnimationEnabled(False)
+        try:
+            return super().switchTo(interface)
+        finally:
+            stack.setAnimationEnabled(was)
+
     def goto_tab(self, index):
         if index in self.hidden_tabs():
             messagebox.showerror("صلاحيات", "هذه الصفحة للمدير فقط", parent=self)
@@ -502,11 +689,28 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
             self.goto_tab(0)
             return
         self._ensure_tab(idx)
+        # Let the new page paint before doing its DB work, so the switch itself
+        # is never held up by a query.
+        QTimer.singleShot(0, lambda i=idx: self._after_tab_shown(i))
+
+    def _after_tab_shown(self, idx):
+        # Pages opened for the first time after a theme switch still carry the
+        # previous stylesheet version: stamp them now. This replaces the old
+        # window-wide restyle on every theme change.
+        page = self._tab_widgets.get(idx)
+        try:
+            if page is not None and page.property("theme_qss_ver") != getattr(self, "_theme_qss_ver", 0):
+                self._stamp_theme_qss(page)
+        except Exception:
+            pass
         # Newly built pages: Arabic right-to-left, English left-to-right.
         try:
             ui_theme.apply_auto_direction(self.stackedWidget.currentWidget())
         except Exception:
             pass
+        # A theme switch during an earlier visit left this page's coloured
+        # rows in the old palette: repaint them now that it is visible.
+        self._refresh_if_theme_stale(idx)
         if idx == 0:
             self.refresh_dashboard()
         elif idx == 9:
@@ -545,6 +749,16 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
                 pass
 
     def _live_tick(self):
+        """3s poll.
+
+        v6.35: because every tab is prebuilt now, the old unconditional
+        `_qr_refresh()` ran on EVERY tick (it used to be a no-op until the
+        Mobile tab had been opened), and a changed sale count refreshed the
+        dashboard no matter which tab was open. With the mobile server up that
+        was constant widget churn on the UI thread for minutes on end, which
+        is what pushed the app into "not responding". Now the poll keeps its
+        cheap status update, and only the visible page is refreshed.
+        """
         try:
             row = self.db.conn.execute("SELECT MAX(id) AS m FROM sales").fetchone()
             last_id = row["m"] if row and row["m"] is not None else 0
@@ -567,20 +781,19 @@ class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
         if running != self._live_last_server_running:
             self._live_last_server_running = running
             changed = True
-        if hasattr(self, "qr_label"):
+        cur = self._current_tab_index()
+        if cur == 9 and hasattr(self, "qr_label"):
             self._qr_refresh()
         if not changed:
             return
+        # Only the page in view is refreshed; the others pick the change up
+        # when they are opened (_after_tab_shown / their own refresh button).
         try:
-            self.mobile_refresh()
-        except Exception:
-            pass
-        try:
-            self.refresh_dashboard()
-        except Exception:
-            pass
-        try:
-            if self._current_tab_index() == 1:
+            if cur == 9:
+                self.mobile_refresh()
+            elif cur == 0:
+                self.refresh_dashboard()
+            elif cur == 1:
                 self.pos_search_refresh()
         except Exception:
             pass

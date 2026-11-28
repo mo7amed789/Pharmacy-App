@@ -33,7 +33,7 @@ from qfluentwidgets import (
 )
 
 from app_helpers import ar_date, money, safe_float, safe_int, strict_float
-from database import allowed_units, unit_price
+from database import DB, allowed_units, unit_price
 import ui_dialogs as messagebox
 import ui_theme
 
@@ -45,6 +45,11 @@ except Exception:
 
 class OpsTabsMixin:
     """Reports, Cash/Shifts, and AI Forecasting tabs & dialogs."""
+
+    # v6.33: rows rendered in the AI reorder table. The full list stays in
+    # ai_visible for the order list and the CSV export; 10,000 rendered rows
+    # (~300k widgets) made the whole window slow to restyle and repaint.
+    AI_TABLE_ROWS = 300
 
     # =========================================================================
     # Reports (Tab 5)
@@ -1437,25 +1442,105 @@ class OpsTabsMixin:
         self.ai_refresh()
 
     def ai_refresh(self):
+        """Start the forecast on a worker thread (v6.31).
+
+        The forecast walks the whole catalog, which used to freeze the UI for
+        ~4s the first time this tab was opened and whenever "تحديث" was
+        pressed. It now runs off the UI thread on its own DB connection
+        (init=False) and only the finished numbers are applied here, so tab
+        switching stays instant even while the forecast is being computed.
+        """
         if ai_forecast is None:
             return
         horizon = max(7, min(90, safe_int(self.e_ai_horizon.text(), 30)))
         lead = max(1, min(14, safe_int(self.e_ai_lead.text(), 3)))
         self.ai_horizon = horizon
         self.ai_lead = lead
+        # v6.35: one forecast at a time. Every caller (tab show, dashboard
+        # kick, theme refresh, the button) used to start its own thread and
+        # its own DB connection.
+        if getattr(self, "_ai_thread_running", False):
+            return
+        self._ai_thread_running = True
+        self._ai_seq = getattr(self, "_ai_seq", 0) + 1
+        seq = self._ai_seq
         try:
-            self.ai_reorder = ai_forecast.generate_reorder_list(self.db, horizon_days=horizon, lead_time_days=lead, safety_days=2)
-        except Exception as e:
-            messagebox.showerror("خطأ في التنبؤ", str(e), parent=self)
-            self.ai_reorder = []
-        self.ai_forecasts = {}
-        for r in self.ai_reorder:
-            self.ai_forecasts[r["drug_id"]] = r
+            self.lbl_ai_summary.setText(
+                "⏳ جارٍ حساب التنبؤ… (أفق %d يوم، مدة توريد %d يوم)" % (horizon, lead)
+            )
+            self.ai_cards["critical"].set_values("…")
+            self.ai_cards["high"].set_values("…")
+            self.ai_cards["loss"].set_values("…")
+        except Exception:
+            pass
+
+        import cloud_sync
+        db_path = self.db.path
+
+        def work():
+            wdb = DB(path=db_path, init=False)
             try:
-                self.db.cache_forecast(r["drug_id"], horizon, r["daily_rate"], r["forecast_total"], r["confidence"])
-            except Exception:
-                pass
+                reorder = ai_forecast.generate_reorder_list(
+                    wdb, horizon_days=horizon, lead_time_days=lead, safety_days=2
+                )
+                # v6.35: the old loop wrote every row into forecast_cache —
+                # up to 10,000 separate commits from this thread. Nothing ever
+                # reads that table, and each commit grabbed the write lock,
+                # so the UI/mobile threads could stall for seconds behind it
+                # (that is what made the window "not responding"). Removed.
+                try:
+                    expiry, total_loss = ai_forecast.expiry_risk_for_all(wdb, horizon_days=horizon)
+                except Exception:
+                    expiry, total_loss = [], 0.0
+                try:
+                    fastest, slowest = ai_forecast.get_movers(wdb, days=30, limit=5)
+                except Exception:
+                    fastest, slowest = [], []
+                return {
+                    "reorder": reorder,
+                    "expiry": expiry,
+                    "loss": total_loss,
+                    "fastest": fastest,
+                    "slowest": slowest,
+                }
+            finally:
+                try:
+                    wdb.close()
+                except Exception:
+                    pass
+
+        def done(result, error):
+            def ui():
+                if seq != getattr(self, "_ai_seq", 0):
+                    return  # a newer request superseded this one
+                self._ai_thread_running = False
+                if error is not None or result is None:
+                    try:
+                        self.lbl_ai_summary.setText("⚠️ تعذر حساب التنبؤ: %s" % error)
+                    except Exception:
+                        pass
+                    return
+                self._ai_apply(result)
+
+            self._ui_post(ui)
+
+        cloud_sync.run_in_background(work, done)
+
+    def _ai_apply(self, result):
+        """Paint a finished forecast result (UI thread only)."""
+        self.ai_reorder = result.get("reorder") or []
+        self.ai_expiry = result.get("expiry") or []
+        total_loss = result.get("loss") or 0.0
+        fastest = result.get("fastest") or []
+        slowest = result.get("slowest") or []
+        self.ai_forecasts = {r["drug_id"]: r for r in self.ai_reorder}
         self.ai_visible = [r for r in self.ai_reorder if r["urgency"] in ("حرجة", "عالية", "عادية")]
+        # v6.33: the table used to get EVERY row. On a 55k catalog that was
+        # 10,000 rows ≈ 300k widgets, which made the whole window sluggish
+        # (theme switching repolished all of them) and ate memory. The list
+        # and the CSV export still use the full `ai_visible`.
+        shown = self.ai_visible[:self.AI_TABLE_ROWS]
+        self.ai_shown = shown
         if not self.ai_visible:
             ui_theme.set_table_rows(self.tree_ai, [("لا توجد أصناف تحتاج طلب حالياً ✅", "—", "—", "—", "—", "—", "—", "—", "—")])
         else:
@@ -1466,19 +1551,19 @@ class OpsTabsMixin:
                     "%.0f" % r["forecast_total"], "%.0f" % r["reorder_point"],
                     r["suggested_boxes"], r["supplier_name"], r["urgency"], "%d%%" % r["confidence"],
                 )
-                for r in self.ai_visible
+                for r in shown
             ]
             styles = [
                 (p["danger"], p["danger_bg"]) if r["urgency"] == "حرجة"
                 else ((p["warning"], p["warning_bg"]) if r["urgency"] == "عالية" else None)
-                for r in self.ai_visible
+                for r in shown
             ]
+            if len(self.ai_visible) > len(shown):
+                rows.append(("… و %d صنف آخر — القائمة كاملة في تصدير CSV" % (len(self.ai_visible) - len(shown)),
+                             "—", "—", "—", "—", "—", "—", "—", "—"))
+                styles.append((p["muted"], None))
             ui_theme.set_table_rows(self.tree_ai, rows, styles)
 
-        try:
-            self.ai_expiry, total_loss = ai_forecast.expiry_risk_for_all(self.db, horizon_days=horizon)
-        except Exception:
-            self.ai_expiry, total_loss = [], 0.0
         p = ui_theme.palette(self.theme_name, self.ui_accent)
         exp_rows = []
         exp_styles = []
@@ -1492,10 +1577,6 @@ class OpsTabsMixin:
             )
         ui_theme.set_table_rows(self.tree_ai_exp, exp_rows, exp_styles)
 
-        try:
-            fastest, slowest = ai_forecast.get_movers(self.db, days=30, limit=5)
-        except Exception:
-            fastest, slowest = [], []
         critical = [r for r in self.ai_reorder if r["urgency"] == "حرجة"]
         high = [r for r in self.ai_reorder if r["urgency"] == "عالية"]
         total_sold_30d = sum(f["units"] for f in fastest)
@@ -1530,9 +1611,10 @@ class OpsTabsMixin:
 
     def ai_show_detail(self):
         idx = ui_theme.selected_row_index(self.tree_ai)
-        if idx is None or idx >= len(getattr(self, "ai_visible", [])):
+        shown = getattr(self, "ai_shown", None) or getattr(self, "ai_visible", [])
+        if idx is None or idx >= len(shown):
             return
-        row = self.ai_visible[idx]
+        row = shown[idx]
         drug = self.db.get_drug(row["drug_id"])
         if not drug:
             return

@@ -13,6 +13,7 @@ backups/
 receipt_*.txt
 mobile_requests.log
 *.log
+.venv/
 startup.log
 
 # --- generated TLS identity: a future full zip must NOT ship these;

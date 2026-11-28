@@ -453,6 +453,11 @@ class DB:
         except Exception:
             pass
         self._drugs_ver = 0
+        # v6.36: the search index is built on a worker thread (55k drugs ≈2.7s
+        # of text normalisation); searches keep using the previous index, or
+        # the SQL LIKE path, until the new one is ready.
+        self._sidx = None
+        self._sidx_building = False
         if not init:
             return
         self.init_schema()
@@ -1411,17 +1416,96 @@ class DB:
         return c.lastrowid
 
     # ---------- drugs / barcode ----------
-    def _search_index(self):
-        """Normalized in-memory index of active drugs (see search_util). Rebuilt when the drugs table changes."""
+    def _index_key(self):
+        """Cheap fingerprint of what the search index depends on.
+
+        v6.36: this used to include PRAGMA data_version, which changes on ANY
+        write from ANY connection — every phone sale made the 55k-row index
+        rebuild. The key is now driven by drug writes only: `_drugs_ver` is
+        bumped by add_drug/update_drug, and count/max(id) catch inserts and
+        deletes done by another process (catalog import, mobile server).
+        """
+        return (getattr(self, "_drugs_ver", 0),
+                tuple(self.conn.execute(
+                    "SELECT count(*), coalesce(max(id),0) FROM drugs WHERE active=1").fetchone()))
+
+    @staticmethod
+    def _build_index_from(conn, chunk=3000):
+        """Build a search index from any connection (used by the worker).
+
+        v6.36: built in chunks with a short sleep between them. A single
+        uninterrupted pass over 55k names holds the GIL for seconds, which
+        stalls the UI thread just as badly as doing it inline.
+        """
+        import time as _time
         import search_util
-        key = (self.conn.execute("PRAGMA data_version").fetchone()[0],
-               getattr(self, "_drugs_ver", 0),
-               tuple(self.conn.execute("SELECT count(*), coalesce(max(id),0) FROM drugs WHERE active=1").fetchone()))
+        index = search_util.Index([])
+        cur = conn.execute(
+            "SELECT id, trade_en, trade_ar, scientific, company FROM drugs WHERE active=1")
+        while True:
+            rows = cur.fetchmany(chunk)
+            if not rows:
+                break
+            index.add_rows([tuple(r) for r in rows])
+            _time.sleep(0.01)   # let the UI thread run between chunks
+        index.finish()
+        return index
+
+    def warm_search_index(self):
+        """Start building the search index in the background if it is stale.
+
+        v6.36: building it inline cost 2.7s on the UI thread — the first POS
+        search, and any search after the drugs table or another connection
+        touched the DB (data_version changes on every phone sale), froze the
+        window long enough for Windows to call it unresponsive.
+        """
+        try:
+            key = self._index_key()
+            cached = getattr(self, "_sidx", None)
+            if cached is not None and cached[0] == key:
+                return False
+            if getattr(self, "_sidx_building", False):
+                return False
+            self._sidx_building = True
+            db_path = self.path
+            owner = self
+
+            def work():
+                import sqlite3 as _sqlite
+                conn = None
+                try:
+                    conn = _sqlite.connect(db_path, timeout=15)
+                    conn.row_factory = _sqlite.Row
+                    idx = DB._build_index_from(conn)
+                    owner._sidx = (key, idx)
+                except Exception:
+                    pass
+                finally:
+                    owner._sidx_building = False
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+
+            threading.Thread(target=work, name="search-index", daemon=True).start()
+            return True
+        except Exception:
+            return False
+
+    def _search_index(self, wait=False):
+        """Current best index. Never blocks: returns None while nothing is built.
+
+        A stale index keeps being used (results lag a moment behind edits) and
+        a rebuild is queued in the background.
+        """
+        key = self._index_key()
         cached = getattr(self, "_sidx", None)
-        if cached is None or cached[0] != key:
-            rows = self.conn.execute("SELECT id, trade_en, trade_ar, scientific, company FROM drugs WHERE active=1").fetchall()
-            cached = (key, search_util.Index([tuple(r) for r in rows]))
-            self._sidx = cached
+        if cached is None:
+            self.warm_search_index()
+            return None
+        if cached[0] != key:
+            self.warm_search_index()
         return cached[1]
 
     def search_drugs(self, query="", limit=100):
@@ -1432,14 +1516,18 @@ class DB:
                 "SELECT * FROM drugs WHERE active=1 ORDER BY trade_en LIMIT ?", (limit,)).fetchall()
             return self._drugs_with_stock(rows)
         try:
-            ids = self._search_index().search(query, limit)
-            rows = []
-            for start in range(0, len(ids), 900):
-                chunk = ids[start:start + 900]
-                got = {r["id"]: r for r in self.conn.execute(
-                    "SELECT * FROM drugs WHERE active=1 AND id IN (%s)" % ",".join("?" * len(chunk)), chunk).fetchall()}
-                rows.extend(got[i] for i in chunk if i in got)
-            if rows:
+            index = self._search_index()
+            if index is not None:
+                ids = index.search(query, limit)
+                rows = []
+                for start in range(0, len(ids), 900):
+                    chunk = ids[start:start + 900]
+                    got = {r["id"]: r for r in self.conn.execute(
+                        "SELECT * FROM drugs WHERE active=1 AND id IN (%s)" % ",".join("?" * len(chunk)), chunk).fetchall()}
+                    rows.extend(got[i] for i in chunk if i in got)
+                # v6.36: the index is the authority once it exists — an empty
+                # result is a real "no match". Falling through to the LIKE scan
+                # added ~170ms to every misspelled query.
                 return self._drugs_with_stock(rows)
         except Exception:
             pass
@@ -1811,13 +1899,47 @@ class DB:
                         after={"delta_units": qty_units_delta, "reason": reason, "batch_no": batch_no or ""})
         self.conn.commit()
 
-    def low_stock(self):
+    def _low_stock_sql(self, extra=""):
+        """SQL filter for "at or below min_stock", mirroring low_stock().
+
+        v6.31: the dashboard used to call low_stock(), which builds dicts for
+        the whole catalog (~400ms) on every visit. This one query lets SQLite
+        do the filtering so a caller can ask for just the rows it shows.
+        v6.32: the old 10,000-drug window is gone, so the list and the count
+        cover the whole catalog instead of silently stopping at 10k."""
+        return (
+            "SELECT * FROM (\n"
+            "  SELECT d.*, COALESCE((SELECT SUM(b.qty_units) FROM batches b\n"
+            "    WHERE b.drug_id=d.id AND b.qty_units>0" + self._bsql("b.") + "),0) AS stock_units\n"
+            "  FROM (SELECT * FROM drugs WHERE active=1 ORDER BY trade_en) d\n"
+            "  WHERE COALESCE(d.min_stock,0)>0\n"
+            ") WHERE stock_units <= min_stock * MAX(1,\n"
+            "  COALESCE(strips_per_box,1)*COALESCE(tablets_per_strip,1))" + extra
+        )
+
+    def low_stock(self, limit=None):
+        """Drugs at or below their minimum stock, across the whole catalog.
+        limit=None returns every row; limit=N returns the first N (with the
+        full count available from low_stock_count())."""
+        sql = self._low_stock_sql(" ORDER BY trade_en" + (" LIMIT ?" if limit is not None else ""))
+        rows = (self.conn.execute(sql, (int(limit),)).fetchall() if limit is not None
+                else self.conn.execute(sql).fetchall())
         out = []
-        for d in self.search_drugs("", limit=10000):
-            # v5.7: min_stock 0 means "never alert" (0<=0 used to flag it).
-            if int(d["min_stock"]) > 0 and d["stock_units"] <= int(d["min_stock"]) * units_per_box(d):
-                out.append(d)
+        for r in rows:
+            d = dict(r)
+            d["stock_units"] = int(d.get("stock_units") or 0)
+            d["stock_boxes"] = round(d["stock_units"] / units_per_box(d), 2)
+            out.append(d)
         return out
+
+    def low_stock_count(self):
+        """Row count matching low_stock(), computed in SQL."""
+        try:
+            row = self.conn.execute(
+                "SELECT COUNT(*) c FROM (" + self._low_stock_sql() + ")").fetchone()
+            return int(row["c"])
+        except Exception:
+            return len(self.low_stock())
 
     def near_expiry(self, days=90):
         limit = (date.today() + timedelta(days=days)).isoformat()

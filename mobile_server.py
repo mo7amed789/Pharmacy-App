@@ -164,7 +164,11 @@ def _parse_ipconfig_windows():
     return out
 
 
-def get_all_lan_ips():
+_IPS_CACHE = {"t": 0.0, "items": None}
+_IPS_LOCK = threading.Lock()
+
+
+def get_all_lan_ips(force=False):
     """ALL local IPv4 addresses as a list of dicts
     {ip, label, adapter}. Never raises; may be [] on a machine with
     no network. Deduplicated, loopback and APIPA excluded.
@@ -177,6 +181,15 @@ def get_all_lan_ips():
     ERR_CONNECTION_TIMED_OUT). The UI must show every candidate.
     """
     found = {}  # ip -> {ip, label, adapter}
+    # v6.31: cache for a few seconds. Every call shells out to `ipconfig`
+    # (~35ms) and the UI asks for these URLs several times per tab visit
+    # and on the 3s live tick, which made the Mobile tab feel slow. Network
+    # changes still show up within the TTL; force=True bypasses the cache.
+    now = time.monotonic()
+    with _IPS_LOCK:
+        if (not force and _IPS_CACHE["items"] is not None
+                and now - _IPS_CACHE["t"] < 3.0):
+            return [dict(it) for it in _IPS_CACHE["items"]]
     # (a) hostname / getaddrinfo — works on Windows and Linux.
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -209,6 +222,9 @@ def get_all_lan_ips():
     # then the rest — so the first URL is usually the right one.
     order = {"هوت سبوت الكمبيوتر": 0, "واي فاي": 1, "إيثرنت (كابل)": 2}
     items = sorted(found.values(), key=lambda d: (order.get(d["label"], 3), d["ip"]))
+    with _IPS_LOCK:
+        _IPS_CACHE["t"] = time.monotonic()
+        _IPS_CACHE["items"] = [dict(it) for it in items]
     return items
 
 
