@@ -1113,6 +1113,20 @@ class SystemTabsMixin:
         _crow.addStretch(1)
         l_ph.addLayout(_crow)
         l_ph.addWidget(CaptionLabel("0 = مفيش حد افتراضي (كل عميل بحدّه). الحد بيتطبق على العميل الجديد بس — العملاء الحاليين بحدّهم زي ما هو، ومفيش أي شطب تلقائي لأي دين."))
+        # v6.65: قواعد عدّ الدرج — المسموح من الفرق وهل السبب مطلوب.
+        # الفرق بيتسجل دايماً ومفيش شطب تلقائي لأي عجز.
+        l_ph.addWidget(CaptionLabel("عدّ الدرج — الفرق المسموح (ج.م) / سبب الفرق مطلوب؟"))
+        _srow = QHBoxLayout()
+        self.e_shift_tol = LineEdit()
+        self.e_shift_tol.setText(str(self.db.get_setting("shift_count_tolerance", "0") or "0"))
+        self.e_shift_tol.setFixedWidth(110)
+        _srow.addWidget(self.e_shift_tol)
+        self.cb_shift_reason = CheckBox("مطلوب لما الفرق يعدّي المسموح")
+        self.cb_shift_reason.setChecked(str(self.db.get_setting("shift_diff_reason", "0")) in ("1", "true", "True"))
+        _srow.addWidget(self.cb_shift_reason)
+        _srow.addStretch(1)
+        l_ph.addLayout(_srow)
+        l_ph.addWidget(CaptionLabel("0 = أي فرق يتحسب. الفرق بيتسجل باسم اللي قفل الدرج زي ما هو — مفيش خصم ولا شطب تلقائي."))
         b_ph = PrimaryPushButton("حفظ اسم وتليفون الصيدلية")
         b_ph.clicked.connect(self.save_pharmacy_name)
         l_ph.addWidget(b_ph, 0, Qt.AlignLeft)
@@ -1469,11 +1483,21 @@ class SystemTabsMixin:
         except Exception:
             messagebox.showerror("خطأ", "حد الائتمان لازم يكون صفر أو أكبر، وأيام التأخير عدد صحيح أكبر من صفر", parent=self)
             return
+        # v6.65: الفرق المسموح في الدرج — مبلغ غير سالب
+        try:
+            shift_tol = float(self.e_shift_tol.text().strip() or "0")
+            if shift_tol < 0:
+                raise ValueError
+        except Exception:
+            messagebox.showerror("خطأ", "الفرق المسموح لازم يكون صفر أو أكبر", parent=self)
+            return
+        self.db.set_setting("shift_count_tolerance", "%.2f" % shift_tol)
+        self.db.set_setting("shift_diff_reason", "1" if self.cb_shift_reason.isChecked() else "0")
         self.db.set_setting("credit_default_limit", "%.2f" % c_limit)
         self.db.set_setting("credit_warn_days", c_warn)
         self.db.conn.commit()
         self.update_topbar()
-        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية وعتبات الصلاحية وإعدادات الائتمان", parent=self)
+        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية وعتبات الصلاحية وإعدادات الائتمان وعدّ الدرج", parent=self)
 
     def save_printer_settings(self):
         if receipt_printer is None:
