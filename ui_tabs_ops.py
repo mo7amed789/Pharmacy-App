@@ -113,6 +113,33 @@ class OpsTabsMixin:
         top.addStretch(1)
         tab.addWidget(top_card)
 
+        # v6.61: أزرار التقارير كانت صف واحد طويل فبتتقص على 1200x800.
+        # بقت شبكة (5 في الصف) فوق الجدول، فكلها ظاهرة على أي مقاس.
+        btns = QGridLayout()
+        btns.setSpacing(8)
+        self.rep_buttons = []
+        _rep_actions = [
+            ("📊 تصدير تقرير اليوم Excel", self.export_daily_xlsx),
+            ("📊 تصدير الأكثر مبيعاً Excel", self.export_best_xlsx),
+            ("📊 تصدير قيمة المخزون Excel", self.export_inventory_xlsx),
+            ("📈 التقارير الإضافية", self.extra_reports_dialog),
+            ("🖨️ طباعة تقرير اليوم", self.print_daily_report),
+            ("🖨️ طباعة المخزون", self.print_inventory),
+            ("📥 تصدير تقرير اليوم CSV", self.export_daily_csv),
+            ("📥 تصدير الأكثر مبيعاً CSV", self.export_best_csv),
+            ("📥 تصدير قيمة المخزون CSV", self.export_inventory_csv),
+            ("عرض قيمة المخزون", self.show_inventory_value),
+        ]
+        if self.is_admin:
+            _rep_actions.append(("👥 تقرير مبيعات الموظفين", self.employee_sales_dialog))
+        _cols = 5
+        for _i, (_text, _fn) in enumerate(_rep_actions):
+            _b = PushButton(_text)
+            _b.clicked.connect(_fn)
+            btns.addWidget(_b, _i // _cols, _i % _cols)
+            self.rep_buttons.append(_b)
+        tab.addLayout(btns)
+
         self.lbl_rep = BodyLabel("")
         self.lbl_rep.setWordWrap(True)
         tab.addWidget(self.lbl_rep)
@@ -140,29 +167,6 @@ class OpsTabsMixin:
         bl.addWidget(self.tree_best)
         tab.addWidget(best_card, 1)
 
-        btns = QHBoxLayout()
-        btns.setSpacing(8)
-        for text, fn in [
-            ("📊 تصدير تقرير اليوم Excel", self.export_daily_xlsx),
-            ("📊 تصدير الأكثر مبيعاً Excel", self.export_best_xlsx),
-            ("📊 تصدير قيمة المخزون Excel", self.export_inventory_xlsx),
-            ("📈 التقارير الإضافية", self.extra_reports_dialog),
-            ("🖨️ طباعة تقرير اليوم", self.print_daily_report),
-            ("🖨️ طباعة المخزون", self.print_inventory),
-            ("📥 تصدير تقرير اليوم CSV", self.export_daily_csv),
-            ("📥 تصدير الأكثر مبيعاً CSV", self.export_best_csv),
-            ("📥 تصدير قيمة المخزون CSV", self.export_inventory_csv),
-            ("عرض قيمة المخزون", self.show_inventory_value),
-        ]:
-            b = PushButton(text)
-            b.clicked.connect(fn)
-            btns.addWidget(b)
-        if self.is_admin:
-            b_emp = PrimaryPushButton("👥 تقرير مبيعات الموظفين")
-            b_emp.clicked.connect(self.employee_sales_dialog)
-            btns.addWidget(b_emp)
-        btns.addStretch(1)
-        tab.addLayout(btns)
 
         self.reports_refresh()
 
