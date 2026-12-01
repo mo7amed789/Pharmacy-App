@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.53 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.54 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -153,16 +153,16 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_builders = {}
         self._tab_widgets = {}
         tab_specs = [
-            (0, FluentIcon.HOME, "🏠 الرئيسية", self.build_dashboard, NavigationItemPosition.TOP),
-            (1, FluentIcon.SHOPPING_CART, "🛒 الكاشير (POS)", self.build_pos, NavigationItemPosition.TOP),
-            (2, FluentIcon.MARKET, "📦 المخزون", self.build_inventory, NavigationItemPosition.TOP),
-            (3, FluentIcon.DOCUMENT, "🧾 المشتريات والموردين", self.build_purchases, NavigationItemPosition.TOP),
-            (4, FluentIcon.PEOPLE, "👥 العملاء", self.build_customers, NavigationItemPosition.TOP),
-            (5, FluentIcon.PIE_SINGLE, "📊 التقارير", self.build_reports, NavigationItemPosition.TOP),
-            (6, FluentIcon.DATE_TIME, "💰 الخزنة والورديات", self.build_cash, NavigationItemPosition.TOP),
-            (8, FluentIcon.ROBOT, "🤖 التنبؤ الذكي", self.build_ai, NavigationItemPosition.TOP),
-            (9, FluentIcon.PHONE, "📱 الموبايل والطباعة", self.build_mobile, NavigationItemPosition.TOP),
-            (7, FluentIcon.SETTING, "⚙️ الإعدادات", self.build_settings, NavigationItemPosition.BOTTOM),
+            (0, FluentIcon.HOME, "الرئيسية", self.build_dashboard, NavigationItemPosition.TOP),
+            (1, FluentIcon.SHOPPING_CART, "الكاشير (POS)", self.build_pos, NavigationItemPosition.TOP),
+            (2, FluentIcon.MARKET, "المخزون", self.build_inventory, NavigationItemPosition.TOP),
+            (3, FluentIcon.DOCUMENT, "المشتريات والموردين", self.build_purchases, NavigationItemPosition.TOP),
+            (4, FluentIcon.PEOPLE, "العملاء", self.build_customers, NavigationItemPosition.TOP),
+            (5, FluentIcon.PIE_SINGLE, "التقارير", self.build_reports, NavigationItemPosition.TOP),
+            (6, FluentIcon.DATE_TIME, "الخزنة والورديات", self.build_cash, NavigationItemPosition.TOP),
+            (8, FluentIcon.ROBOT, "التنبؤ الذكي", self.build_ai, NavigationItemPosition.TOP),
+            (9, FluentIcon.PHONE, "الموبايل والطباعة", self.build_mobile, NavigationItemPosition.TOP),
+            (7, FluentIcon.SETTING, "الإعدادات", self.build_settings, NavigationItemPosition.BOTTOM),
         ]
         hidden = set(self.hidden_tabs())
         for idx, icon, title, builder, pos in tab_specs:
@@ -635,6 +635,14 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_built[idx] = True
         page = self._tab_widgets[idx]
         builder(page)
+        # v6.54: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
+        # فمفيش مربعات فاضية على ويندوز.
+        try:
+            import ui_icons
+            ui_icons.decorate_buttons(page)
+            ui_icons.decorate_labels(page)
+        except Exception:
+            pass
         # Responsive + direction pass over everything the builder created.
         ui_theme.responsive_pass(page)
         adapt = getattr(self, "_adapt_page_layout", None)
