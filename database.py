@@ -755,6 +755,15 @@ class DB:
             counted_by TEXT DEFAULT '', counted_at TEXT DEFAULT '',
             note TEXT DEFAULT ''
         );
+        -- v6.75 (الحجز): كمية الطلبية اللي خرجت مع السواق بتتحجز، مش بتتباع.
+        -- الحجز صف هنا بس — مفيش أي حركة في batches ولا stock_movements.
+        CREATE TABLE IF NOT EXISTS delivery_reservations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL, drug_id INTEGER NOT NULL,
+            qty_units INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT '', created_by TEXT DEFAULT '',
+            released_at TEXT DEFAULT '', release_reason TEXT DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS delivery_pickup_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER, driver_id INTEGER,
@@ -2187,18 +2196,49 @@ class DB:
                      "WHERE drug_id IN (%s) AND qty_units>0" + self._bsql() + " GROUP BY drug_id")
                     % qmarks, ids).fetchall():
                 stock[r["drug_id"]] = int(r["s"])
+        reserved = self._reserved_map([d["id"] for d in dicts])
         for d in dicts:
-            d["stock_units"] = stock.get(d["id"], 0)
+            on_hand = stock.get(d["id"], 0)
+            res = reserved.get(d["id"], 0)
+            d["stock_units_on_hand"] = on_hand
+            d["reserved_units"] = res
+            # v6.75: «المخزون» اللي الكاشير بيشوفه = على الرف − محجوز للدليفري
+            d["stock_units"] = max(0, on_hand - res)
             d["stock_boxes"] = round(d["stock_units"] / units_per_box(d), 2)
+            d["on_hand_boxes"] = round(on_hand / units_per_box(d), 2)
         self._attach_master_data(dicts)
         return dicts
+
+    def _reserved_map(self, drug_ids):
+        """v6.75: الوحدات المحجوزة لكل صنف (حجوزات الدليفري المفتوحة)."""
+        out = {}
+        ids = [int(i) for i in drug_ids]
+        for i in range(0, len(ids), 900):
+            chunk = ids[i:i + 900]
+            q = ",".join("?" * len(chunk))
+            try:
+                rows = self.conn.execute(
+                    "SELECT drug_id, COALESCE(SUM(qty_units),0) s"
+                    " FROM delivery_reservations"
+                    " WHERE drug_id IN (%s) AND (released_at IS NULL OR released_at='')"
+                    " GROUP BY drug_id" % q, chunk).fetchall()
+            except Exception:
+                return {}
+            for r in rows:
+                out[r["drug_id"]] = int(r["s"] or 0)
+        return out
 
     def _drug_with_stock(self, d):
         row = self.conn.execute(
             "SELECT COALESCE(SUM(qty_units),0) s FROM batches WHERE drug_id=? AND qty_units>0" + self._bsql(),
             (d["id"],)).fetchone()
-        d["stock_units"] = int(row["s"])
+        on_hand = int(row["s"])
+        res = self._reserved_map([d["id"]]).get(d["id"], 0)
+        d["stock_units_on_hand"] = on_hand
+        d["reserved_units"] = res
+        d["stock_units"] = max(0, on_hand - res)
         d["stock_boxes"] = round(d["stock_units"] / units_per_box(d), 2)
+        d["on_hand_boxes"] = round(on_hand / units_per_box(d), 2)
         self._attach_master_data([d])
         return d
 
@@ -2516,7 +2556,10 @@ class DB:
         return (
             "SELECT * FROM (\n"
             "  SELECT d.*, COALESCE((SELECT SUM(b.qty_units) FROM batches b\n"
-            "    WHERE b.drug_id=d.id AND b.qty_units>0" + self._bsql("b.") + "),0) AS stock_units\n"
+            "    WHERE b.drug_id=d.id AND b.qty_units>0" + self._bsql("b.") + "),0)\n"
+            "    - COALESCE((SELECT SUM(r.qty_units) FROM delivery_reservations r\n"
+            "      WHERE r.drug_id=d.id AND (r.released_at IS NULL OR r.released_at='')),0)\n"
+            "    AS stock_units\n"
             "  FROM (SELECT * FROM drugs WHERE active=1 ORDER BY trade_en) d\n"
             "  WHERE COALESCE(d.min_stock,0)>0\n"
             ") WHERE stock_units <= min_stock * MAX(1,\n"
@@ -4163,7 +4206,7 @@ class DB:
         # is simply the sum of the stored quantities.
         movements = [dict(r) for r in rows]
         net = sum(int(m["qty"] or 0) for m in movements)
-        closing = int(drug.get("stock_units") or 0)
+        closing = int(drug.get("stock_units_on_hand", drug.get("stock_units") or 0) or 0)
         return {"drug": drug, "date_from": date_from, "date_to": date_to,
                 "opening": closing - net, "closing": closing, "net": net,
                 "movements": movements}
