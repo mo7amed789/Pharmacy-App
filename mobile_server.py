@@ -586,6 +586,53 @@ def _scan_phone_submit(rid, code):
         return True
 
 
+
+# ------------------------------------------------------- v6.84 رسائل الويب
+def _allowed_nets_text():
+    try:
+        import firewall
+        nets = firewall.allowed_subnets()
+        return "، ".join(nets) if nets else "—"
+    except Exception:
+        return "—"
+
+
+def net_blocked_sentence():
+    """نفس كلام شاشة السواقين، بصيغة تنفع للصفحة."""
+    return ("الشبكة دي مش مسموحة — الموبايل مش على شبكة الصيدلية. اتصل بالواي فاي "
+            "بتاع الصيدلية وجرّب تاني، أو اتصل بالصيدلي. "
+            "(الشبكات المسموحة: %s)" % _allowed_nets_text())
+
+
+def net_blocked_html():
+    """صفحة رفض للسواق — عربي مفهوم بدل 403 فاضي."""
+    return ("<!doctype html><html lang=\"ar\" dir=\"rtl\"><head>"
+            "<meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>الشبكة دي مش مسموحة</title></head>"
+            "<body style=\"font-family:system-ui,sans-serif;padding:24px;line-height:1.9\">"
+            "<h2>الشبكة دي مش مسموحة</h2>"
+            "<p>الموبايل ده مش على شبكة الصيدلية، فمش مسموح له يفتح الصفحة.</p>"
+            "<p>اتصل بالواي فاي بتاع الصيدلية وجرّب تاني، أو اتصل بالصيدلي.</p>"
+            "<p style=\"color:#666\">الشبكات المسموحة: %s</p>"
+            "</body></html>" % _allowed_nets_text())
+
+
+def internal_error_payload(exc, method=""):
+    """v6.84: جملة عربية واحدة + كود للصفحة، والتفاصيل في error.log بس."""
+    code, sentence = "", ("حصل خطأ والسيرفر مكملش العملية — جرّب تاني. لو اتكرر "
+                          "ابعت الكود اللي تحت للصيدلي.")
+    try:
+        import errors
+        code, sentence = errors.friendly(exc, "web", action="العملية")
+        errors.log_exception(exc, "web/" + str(method or "-"), code)
+    except Exception:
+        pass
+    payload = {"error": sentence}
+    if code:
+        payload["code"] = code
+    return payload
+
 class MobileServer:
     """Start/stop wrapper so the desktop app can run the server in a
     background daemon thread. Safe to call start() twice.
@@ -1145,7 +1192,9 @@ def _make_handler(db_path, req_log=None):
                     # بيثبت مين السواق.
                     # v6.82: من شبكة مش مسموحة = رفض + تسجيل الـIP.
                     if not self._driver_net_ok("/driver"):
-                        self.send_error(403, "network not allowed")
+                        # v6.84: صفحة رفض مفهومة بدل 403 فاضي
+                        self._send_body(403, "text/html; charset=utf-8",
+                                        net_blocked_html().encode("utf-8"))
                         return
                     self._serve_static("driver.html", "text/html; charset=utf-8", max_age=0)
                 elif path == "/zxing.min.js":
@@ -1205,7 +1254,8 @@ def _make_handler(db_path, req_log=None):
                 self._log_500("GET")
                 try:
                     # v5.0: generic message — never leak internals to the phone
-                    self._send_json(500, {"error": "خطأ داخلي في السيرفر"})
+                    # v6.84: جملة عربية + كود، والتفاصيل في error.log بس
+                    self._send_json(500, internal_error_payload(e, "GET"))
                 except Exception:
                     pass
 
@@ -1248,7 +1298,7 @@ def _make_handler(db_path, req_log=None):
                 traceback.print_exc()
                 self._log_500("POST")
                 try:
-                    self._send_json(500, {"error": "خطأ داخلي في السيرفر"})
+                    self._send_json(500, internal_error_payload(e, "POST"))
                 except Exception:
                     pass
 
@@ -1495,8 +1545,7 @@ def _make_handler(db_path, req_log=None):
             في delivery_pickup_log مع الـIP، فأي كود مشترك بيبان.
             """
             if not self._driver_net_ok("/api/delivery/pickup"):
-                self._send_json(403, {"error": "الشبكة دي مش مسموحة — "
-                                               "اتصل بالصيدلية"})
+                self._send_json(403, {"error": net_blocked_sentence()})
                 return
             if self._pin_locked():
                 self._send_json(429, {"error": "محاولات كتير غلط — استنى دقيقة"})
