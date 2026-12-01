@@ -142,7 +142,7 @@ class SystemTabsMixin:
         sl.addWidget(self.lbl_live_update)
 
         sbtns = QHBoxLayout()
-        self.btn_mobile_start = PrimaryPushButton("▶️ تشغيل السيرفر")
+        self.btn_mobile_start = PrimaryPushButton("تشغيل السيرفر")
         self.btn_mobile_start.clicked.connect(self.mobile_toggle_server)
         b_pc = PushButton("🌐 فتح على الكمبيوتر")
         b_pc.clicked.connect(self.open_mobile_site_on_pc)
@@ -372,7 +372,7 @@ class SystemTabsMixin:
                 self.lbl_mobile_status.setText("السيرفر: 🔴 متوقف")
                 self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['danger']};")
                 self.lbl_mobile_url.setText("الرابط: —")
-                self.btn_mobile_start.setText("▶️ تشغيل السيرفر")
+                self.btn_mobile_start.setText("تشغيل السيرفر")
             pin = self.mobile_pin()
             pin_shown = pin if self.is_admin else "••••••"
             self.lbl_mobile_pin.setText(pin_shown)
@@ -1090,13 +1090,20 @@ class SystemTabsMixin:
         crow = QHBoxLayout()
         crow.addWidget(BodyLabel("لون التمييز:"))
         self.cb_accent = ComboBox()
-        self.cb_accent.addItems(list(ui_theme.ACCENTS.keys()))
-        self.cb_accent.setCurrentText(getattr(self, "ui_accent", "teal"))
+        # v6.48: القيم كانت إنجليزي (teal/normal) في شاشة عربية
+        for _key in ui_theme.ACCENTS:
+            self.cb_accent.addItem(ui_theme.ACCENTS[_key].get("label", _key), userData=_key)
+        _cur = getattr(self, "ui_accent", "teal")
+        self.cb_accent.setCurrentIndex(max(0, list(ui_theme.ACCENTS).index(_cur)
+                                           if _cur in ui_theme.ACCENTS else 0))
         crow.addWidget(self.cb_accent)
         crow.addWidget(BodyLabel("حجم الخط:"))
         self.cb_fontsize = ComboBox()
-        self.cb_fontsize.addItems(["normal", "large", "xlarge"])
-        self.cb_fontsize.setCurrentText(getattr(self, "ui_font_size", "normal"))
+        for _val, _lbl in (("normal", "عادي"), ("large", "كبير"), ("xlarge", "أكبر")):
+            self.cb_fontsize.addItem(_lbl, userData=_val)
+        _fs = getattr(self, "ui_font_size", "normal")
+        _order = ["normal", "large", "xlarge"]
+        self.cb_fontsize.setCurrentIndex(_order.index(_fs) if _fs in _order else 0)
         crow.addWidget(self.cb_fontsize)
         crow.addStretch(1)
         l_th.addLayout(crow)
@@ -1124,8 +1131,8 @@ class SystemTabsMixin:
         b_cust = PrimaryPushButton("✅ تطبيق التخصيص")
         b_cust.clicked.connect(
             lambda: self.apply_customization(
-                self.cb_accent.currentText(),
-                self.cb_fontsize.currentText(),
+                self.cb_accent.currentData() or "teal",
+                self.cb_fontsize.currentData() or "normal",
                 [k for k, v in self.dash_card_vars.items() if v.isChecked()],
                 self.chk_alerts_top.isChecked(),
             )
