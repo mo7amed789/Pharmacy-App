@@ -221,7 +221,21 @@ def showwarning(title, message, parent=None, **_kw):
 
 
 def showerror(title, message, parent=None, **_kw):
-    _run_fluent_message(title, message, "error", parent=parent, yes_no=False)
+    """v6.83: أي رسالة فيها تفاصيل تقنية بتتحول لجملة عربية واحدة + كود.
+
+    كل شاشات البرنامج بتعدي من هنا، فالتفاصيل (اسم استثناء، مسار ملف،
+    traceback) مبتوصلش لوش حد — بتتسجل في error.log بكود، والكود هو اللي
+    بيظهر مع الجملة.
+    """
+    text = str(message or "")
+    try:
+        import errors
+        if errors.looks_technical(text):
+            code, sentence = errors.from_dialog_text(title, text)
+            text = "%s\n\nكود: %s" % (sentence, code)
+    except Exception:
+        pass
+    _run_fluent_message(title, text, "error", parent=parent, yes_no=False)
     return "ok"
 
 
