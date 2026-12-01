@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""v6.69 — الدليفري: السواقين والطلبات.
+
+كل حاجة هنا مبنية على جداول جديدة (delivery_*). مفيش أي كتابة في
+sales / sale_items / sale_returns / shifts من الملف ده؛ البيع والمرتجع
+بيمشوا من نفس دوال الكاشير القديمة في اللحظة اللي بنستدعيها فيها
+(تسليم الطلبية أو رجوعها)، مش من هنا.
+
+قرارات صاحب الصيدلية (مقفولة):
+  • التوصيل مجاني (قراره الأخير). الرسوم فاضلة كإعداد بقيمة صفر:
+    لو صفر، مفيش سطر رسوم في أي مكان — لا على الإيصال ولا في الفاتورة
+    ولا في التسوية ولا في التقارير. ولو حب يحط رسوم يوم، الإعداد
+    بيتحرك من غير أي تعديل في الكود.
+  • الفاتورة بتتعمل عند التسليم مش عند الخروج.
+  • كاش عند التسليم + المدفوع مقدماً على الكاشير. مفيش كارت مع السواق.
+  • تسوية السواق آخر كل شيفت (نفس شاشة عدّ الكاش).
+  • كود السواق بيتكتب كل مرة عند الاستلام.
+"""
+import datetime
+import random
+import sqlite3
+
+K_ENABLED = "delivery_enabled"
+K_FEE = "delivery_fee_default"
+K_REQUIRE_PHONE = "delivery_require_phone"
+K_REQUIRE_ADDRESS = "delivery_require_address"
+K_SLIP = "delivery_slip"          # 80mm | a4
+
+STATUSES = ("new", "preparing", "ready", "out", "delivered", "refused", "cancelled")
+
+AR_STATUS = {
+    "new": "جديد",
+    "preparing": "بيتحضّر",
+    "ready": "جاهز",
+    "out": "مع السواق",
+    "delivered": "تم التسليم",
+    "refused": "مرتجع",
+    "cancelled": "ملغي",
+}
+
+
+def _now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _today():
+    return datetime.date.today().strftime("%Y-%m-%d")
+
+
+# ---------------------------------------------------------------- إعدادات
+def enabled(db):
+    return (db.get_setting(K_ENABLED, "0") or "0") == "1"
+
+
+def default_fee(db):
+    try:
+        return float(db.get_setting(K_FEE, "0") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def fee_line(order):
+    """سطر الرسوم على الفاتورة/الإيصال — ولا حاجة لو الرسوم صفر."""
+    try:
+        fee = float((order or {}).get("delivery_fee") or 0)
+    except (TypeError, ValueError):
+        fee = 0.0
+    return fee if fee > 0 else 0.0
+
+
+def slip_size(db):
+    v = (db.get_setting(K_SLIP, "80mm") or "80mm").strip().lower()
+    return v if v in ("80mm", "a4") else "80mm"
+
+
+# ---------------------------------------------------------------- سواقين
+def _clean_code(code):
+    code = "".join(ch for ch in str(code or "") if ch.isdigit())
+    return code[:6]
+
+
+def code_taken(db, code, exclude_id=None):
+    row = db.conn.execute(
+        "SELECT id FROM delivery_drivers WHERE code=? AND id<>?",
+        (code, exclude_id or -1)).fetchone()
+    return row is not None
+
+
+def gen_code(db, digits=4):
+    """كود رقمي مش مستخدم. مش تخمين عشوائي أعمى — بنعيد لحد ما نلاقي فاضي."""
+    for _ in range(200):
+        code = "".join(random.choice("0123456789") for _ in range(digits))
+        if not code_taken(db, code):
+            return code
+    raise RuntimeError("مش قادر أولّد كود فاضي — عدد السواقين كبير على %d أرقام" % digits)
+
+
+def add_driver(db, full_name, alias="", phone="", cash_float=0.0,
+               code=None, user="", notes=""):
+    full_name = (full_name or "").strip()
+    if not full_name:
+        raise ValueError("اسم السواق مطلوب")
+    code = _clean_code(code) if code else gen_code(db)
+    if not code:
+        raise ValueError("الكود لازم أرقام")
+    if code_taken(db, code):
+        raise ValueError("الكود ده مستخدم بالفعل")
+    cur = db.conn.execute(
+        """INSERT INTO delivery_drivers
+           (full_name, alias, phone, code, cash_float, active, notes,
+            created_at, code_changed_at)
+           VALUES (?,?,?,?,?,1,?,?,?)""",
+        (full_name, (alias or "").strip(), (phone or "").strip(), code,
+         float(cash_float or 0), (notes or "").strip(), _now(), _now()))
+    db.conn.commit()
+    did = cur.lastrowid
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_driver_add", "%s (%s)" % (full_name, code))
+    return did
+
+
+def set_driver_code(db, driver_id, code=None, user=""):
+    """تغيير الكود. القديم بيقف على طول. التغيير بيتكتب في audit_log."""
+    row = db.conn.execute(
+        "SELECT id, full_name FROM delivery_drivers WHERE id=?",
+        (driver_id,)).fetchone()
+    if not row:
+        raise ValueError("السواق مش موجود")
+    code = _clean_code(code) if code else gen_code(db)
+    if not code:
+        raise ValueError("الكود لازم أرقام")
+    if code_taken(db, code, exclude_id=driver_id):
+        raise ValueError("الكود ده مستخدم بالفعل")
+    db.conn.execute(
+        "UPDATE delivery_drivers SET code=?, code_changed_at=? WHERE id=?",
+        (code, _now(), driver_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_driver_code", "%s -> %s" % (row["full_name"], code))
+    return code
+
+
+def set_driver_active(db, driver_id, active, user=""):
+    db.conn.execute("UPDATE delivery_drivers SET active=? WHERE id=?",
+                    (1 if active else 0, driver_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_driver_active",
+                 "%s=%s" % (driver_id, "on" if active else "off"))
+
+
+def list_drivers(db, active_only=True):
+    q = "SELECT * FROM delivery_drivers"
+    if active_only:
+        q += " WHERE active=1"
+    q += " ORDER BY active DESC, full_name"
+    return [dict(r) for r in db.conn.execute(q).fetchall()]
+
+
+def get_driver(db, driver_id):
+    r = db.conn.execute("SELECT * FROM delivery_drivers WHERE id=?",
+                        (driver_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def driver_by_code(db, code):
+    code = _clean_code(code)
+    if not code:
+        return None
+    r = db.conn.execute(
+        "SELECT * FROM delivery_drivers WHERE code=? AND active=1",
+        (code,)).fetchone()
+    return dict(r) if r else None
+
+
+def display_name(driver):
+    """الاسم اللي بيظهر في الفواتير والتقارير: الاسم المستعار لو موجود."""
+    if not driver:
+        return ""
+    return (driver.get("alias") or "").strip() or (driver.get("full_name") or "").strip()
+
+
+# ---------------------------------------------------------------- طلبات
+def next_order_no(db, when=None):
+    day = (when or _today()).replace("-", "")
+    prefix = "DLV-%s-" % day
+    row = db.conn.execute(
+        "SELECT order_no FROM delivery_orders WHERE order_no LIKE ? ORDER BY id DESC LIMIT 1",
+        (prefix + "%",)).fetchone()
+    n = 1
+    if row and row["order_no"]:
+        try:
+            n = int(str(row["order_no"]).rsplit("-", 1)[1]) + 1
+        except (IndexError, ValueError):
+            n = 1
+    return prefix + "%04d" % n
+
+
+def create_order(db, items, customer_name="", phone="", address="", area="",
+                 delivery_fee=0.0, payment_mode="cod", notes="",
+                 entered_by="", customer_id=None, branch_id=None,
+                 shift_id=None, when=None):
+    """بتعمل طلبية بحالة new. المخزون مش بيتحرك هنا خالص —
+    البضاعة بتخرج من الرف وقت ما السواق ياخدها."""
+    if not items:
+        raise ValueError("الطلبية فاضية")
+    subtotal = 0.0
+    for it in items:
+        subtotal += float(it.get("line_total") or 0)
+    total = subtotal + float(delivery_fee or 0)
+    no = next_order_no(db, when)
+    cur = db.conn.execute(
+        """INSERT INTO delivery_orders
+           (order_no, date, customer_id, customer_name, phone, address, area,
+            status, entered_by, entered_at, delivery_fee, payment_mode,
+            subtotal, total, notes, branch_id, shift_id, created_at)
+           VALUES (?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?)""",
+        (no, when or _today(), customer_id, customer_name, phone, address, area,
+         entered_by, _now(), float(delivery_fee or 0), payment_mode,
+         subtotal, total, notes, branch_id, shift_id, _now()))
+    oid = cur.lastrowid
+    for it in items:
+        db.conn.execute(
+            """INSERT INTO delivery_order_items
+               (order_id, drug_id, batch_id, pack_level, qty_display, qty_units,
+                unit_price, line_total, free_text)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (oid, it.get("drug_id"), it.get("batch_id"),
+             it.get("pack_level", "box"), float(it.get("qty_display") or 0),
+             int(it.get("qty_units") or 0), float(it.get("unit_price") or 0),
+             float(it.get("line_total") or 0), it.get("free_text", "")))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(entered_by or "", "delivery_order_new", "%s total=%.2f" % (no, total))
+    return oid
+
+
+def get_order(db, order_id):
+    r = db.conn.execute("SELECT * FROM delivery_orders WHERE id=?",
+                        (order_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def order_by_no(db, order_no):
+    r = db.conn.execute("SELECT * FROM delivery_orders WHERE order_no=?",
+                        (str(order_no or "").strip(),)).fetchone()
+    return dict(r) if r else None
+
+
+def order_items(db, order_id):
+    return [dict(r) for r in db.conn.execute(
+        "SELECT * FROM delivery_order_items WHERE order_id=? ORDER BY id",
+        (order_id,)).fetchall()]
+
+
+def list_orders(db, status=None, day=None, limit=300):
+    q = "SELECT * FROM delivery_orders WHERE 1=1"
+    args = []
+    if status:
+        q += " AND status=?"
+        args.append(status)
+    if day:
+        q += " AND date=?"
+        args.append(day)
+    q += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    return [dict(r) for r in db.conn.execute(q, args).fetchall()]
+
+
+def set_status(db, order_id, status, user=""):
+    if status not in STATUSES:
+        raise ValueError("حالة غير معروفة: %s" % status)
+    db.conn.execute("UPDATE delivery_orders SET status=? WHERE id=?",
+                    (status, order_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_order_status", "%s=%s" % (order_id, status))
+
+
+def mark_prepared(db, order_id, user):
+    """مين حضّر الطلبية — لازم يوزر مسجل دخول، مفيش تحضير من غير اسم."""
+    user = (user or "").strip()
+    if not user:
+        raise ValueError("لازم تسجيل دخول عشان اسم اللي حضّر يتسجل")
+    db.conn.execute(
+        "UPDATE delivery_orders SET prepared_by=?, prepared_at=?, status='ready' WHERE id=?",
+        (user, _now(), order_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user, "delivery_order_prepared", str(order_id))
+
+
+def mark_picked(db, order_id, driver_id, ip=""):
+    """استلام السواق — بيتسجل بكوده من صفحة الموبايل، مش من الكاشير."""
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o["status"] not in ("ready", "preparing", "new"):
+        raise ValueError("الطلبية دي مش جاهزة للاستلام (حالتها: %s)" %
+                         AR_STATUS.get(o["status"], o["status"]))
+    db.conn.execute(
+        "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out' WHERE id=?",
+        (driver_id, _now(), order_id))
+    db.conn.commit()
+    db.conn.execute(
+        "INSERT INTO delivery_pickup_log (order_id, driver_id, ok, reason, ip, created_at)"
+        " VALUES (?,?,1,'',?,?)", (order_id, driver_id, ip or "", _now()))
+    db.conn.commit()
+
+
+def log_pickup_fail(db, order_no, code, reason, ip=""):
+    """محاولة استلام فاشلة — بتتسجل عشان كود مشترك يبان في اللوج."""
+    o = order_by_no(db, order_no) or {}
+    d = driver_by_code(db, code) or {}
+    db.conn.execute(
+        "INSERT INTO delivery_pickup_log (order_id, driver_id, ok, reason, ip, created_at)"
+        " VALUES (?,?,0,?,?,?)",
+        (o.get("id"), d.get("id"), str(reason or "")[:120], ip or "", _now()))
+    db.conn.commit()
+
+
+def cash_due_for_driver(db, driver_id, shift_id=None, day=None):
+    """اللي المفروض يكون مع السواق: طلبات كاش اتسلمت (رسوم الدليفري داخلة)."""
+    q = ("SELECT COALESCE(SUM(total),0) AS s, COUNT(*) AS n FROM delivery_orders"
+         " WHERE driver_id=? AND status='delivered' AND payment_mode='cod'")
+    args = [driver_id]
+    if shift_id is not None:
+        q += " AND shift_id=?"
+        args.append(shift_id)
+    if day:
+        q += " AND date=?"
+        args.append(day)
+    r = db.conn.execute(q, args).fetchone()
+    return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0)}
