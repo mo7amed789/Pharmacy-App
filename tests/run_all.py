@@ -68,6 +68,18 @@ def main():
         "test_estock_ui_b1.py (unittest)",
         [sys.executable, "-m", "unittest", "discover",
          "-s", "tests", "-p", "test_estock_ui_b1.py", "-v"])))
+    # v6.58: the v6.4x/v6.5x batches had tests that never ran here
+    for name in ("test_units_v642.py", "test_export_v643.py",
+                 "test_reports_v644.py", "test_fit_v645.py",
+                 "test_updater_v646.py", "test_icons_v647.py",
+                 "test_cashier_v649.py", "test_pos_enter_v650.py",
+                 "test_cart_fit_v652.py", "test_pin_v653.py",
+                 "test_pos_layout_v655.py", "test_text_colour_v656.py",
+                 "test_datetime_format_v657.py", "test_toolbar_v658.py"):
+        results.append((name + " (unittest)", run(
+            name + " (unittest)",
+            [sys.executable, "-m", "unittest", "discover",
+             "-s", "tests", "-p", name, "-v"])))
     for name in ("test_v57.py", "test_v58.py", "test_server_v57.py",
                  "test_v68_harmony.py", "test_lazy_tabs.py",
                  "test_low_stock_full.py", "test_theme_apply.py",
