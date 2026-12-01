@@ -19,12 +19,14 @@ sales / sale_items / sale_returns / shifts من الملف ده؛ البيع و�
 import datetime
 import random
 import sqlite3
+import threading
 
 K_ENABLED = "delivery_enabled"
 K_FEE = "delivery_fee_default"
 K_REQUIRE_PHONE = "delivery_require_phone"
 K_REQUIRE_ADDRESS = "delivery_require_address"
 K_SLIP = "delivery_slip"          # 80mm | a4
+K_RESERVE_HOURS = "delivery_reserve_hours"   # v6.75: تحرير تلقائي بعد كام ساعة
 
 STATUSES = ("new", "preparing", "ready", "out", "delivered", "refused", "cancelled")
 
@@ -273,6 +275,8 @@ def set_status(db, order_id, status, user=""):
     db.conn.execute("UPDATE delivery_orders SET status=? WHERE id=?",
                     (status, order_id))
     db.conn.commit()
+    if status in ("cancelled", "refused"):
+        release_order_reservations(db, order_id, status, user)
     if hasattr(db, "audit"):
         db.audit(user or "", "delivery_order_status", "%s=%s" % (order_id, status))
 
@@ -309,13 +313,19 @@ def mark_prepared(db, order_id, user):
 
 
 def mark_picked(db, order_id, driver_id, ip=""):
-    """استلام السواق — بيتسجل بكوده من صفحة الموبايل، مش من الكاشير."""
+    """استلام السواق — بيتسجل بكوده من صفحة الموبايل، مش من الكاشير.
+
+    v6.75: الكمية بتتحجز لحظة الخروج مع السواق (قرار صاحب الصيدلية).
+    الحجز مش حركة مخزون ومش بيع: البضاعة لسه على الرف وبتنزل منه
+    وقت الفاتورة بس، لكنها بتخرج من «المتاح» للكاشير من اللحظة دي.
+    """
     o = get_order(db, order_id)
     if not o:
         raise ValueError("الطلبية مش موجودة")
     if o["status"] not in ("ready", "preparing", "new"):
         raise ValueError("الطلبية دي مش جاهزة للاستلام (حالتها: %s)" %
                          AR_STATUS.get(o["status"], o["status"]))
+    reserve_for_order(db, order_id, user=o.get("prepared_by") or "", ip=ip)
     db.conn.execute(
         "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out' WHERE id=?",
         (driver_id, _now(), order_id))
@@ -350,6 +360,227 @@ def cash_due_for_driver(db, driver_id, shift_id=None, day=None):
         args.append(day)
     r = db.conn.execute(q, args).fetchone()
     return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0)}
+
+
+# ------------------------------------------------------------ حجز الكمية (v6.75)
+# الحجز مش حركة مخزون: صف في delivery_reservations بس. البضاعة على الرف
+# لحد ما الفاتورة تتعمل عند التسليم، لكنها مش «متاحة» للكاشير.
+_RESERVE_LOCK = threading.Lock()
+
+
+def reserve_hours(db):
+    """تحرير تلقائي بعد كام ساعة — إعداد لكل صيدلية، الافتراضي 24."""
+    try:
+        h = float(str(db.get_setting(K_RESERVE_HOURS, "") or 24))
+    except (TypeError, ValueError):
+        h = 24.0
+    return h if h > 0 else 24.0
+
+
+def _on_hand(db, drug_id):
+    bsql = ""
+    try:
+        bsql = db._bsql()
+    except Exception:
+        bsql = ""
+    r = db.conn.execute(
+        "SELECT COALESCE(SUM(qty_units),0) s FROM batches"
+        " WHERE drug_id=? AND qty_units>0" + bsql, (drug_id,)).fetchone()
+    return int(r["s"] or 0)
+
+
+def reserved_units(db, drug_id):
+    r = db.conn.execute(
+        "SELECT COALESCE(SUM(qty_units),0) s FROM delivery_reservations"
+        " WHERE drug_id=? AND (released_at IS NULL OR released_at='')",
+        (drug_id,)).fetchone()
+    return int(r["s"] or 0)
+
+
+def reserved_map(db, drug_ids):
+    out = {}
+    ids = [int(i) for i in drug_ids]
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        q = ",".join("?" * len(chunk))
+        for r in db.conn.execute(
+                "SELECT drug_id, COALESCE(SUM(qty_units),0) s FROM delivery_reservations"
+                " WHERE drug_id IN (%s) AND (released_at IS NULL OR released_at='')"
+                " GROUP BY drug_id" % q, chunk).fetchall():
+            out[r["drug_id"]] = int(r["s"] or 0)
+    return out
+
+
+def reservation_orders(db, drug_id):
+    """مين حاجز الصنف ده دلوقتي — للتحذير لما الكاشير يبيع محجوز."""
+    rows = db.conn.execute(
+        "SELECT r.qty_units, o.id AS order_id, o.order_no, o.customer_name"
+        " FROM delivery_reservations r JOIN delivery_orders o ON o.id=r.order_id"
+        " WHERE r.drug_id=? AND (r.released_at IS NULL OR r.released_at='')"
+        " ORDER BY r.id", (drug_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _order_reservations(db, order_id, active_only=True):
+    q = ("SELECT * FROM delivery_reservations WHERE order_id=?"
+         + (" AND (released_at IS NULL OR released_at='')" if active_only else ""))
+    return [dict(r) for r in db.conn.execute(q, (order_id,)).fetchall()]
+
+
+def reserve_for_order(db, order_id, user="", ip=""):
+    """بيحجز كمية الطلبية لحظة خروجها مع السواق.
+
+    لو المتاح (على الرف − محجوز) مش كفاية، بيرفض برسالة عادية بتقول
+    الصنف — مش بيبيع زيادة ولا بيسيب الطلبية نص محجوزة.
+    """
+    auto_release_stale(db, user="system")
+    with _RESERVE_LOCK:
+        existing = _order_reservations(db, order_id)
+        if existing:
+            return {"reserved": sum(int(r["qty_units"] or 0) for r in existing),
+                    "already": True}
+        items = order_items(db, order_id)
+        need = []
+        for it in items:
+            if not it.get("drug_id"):
+                continue
+            qty = int(it.get("qty_units") or 0)
+            if qty <= 0:
+                continue
+            need.append((it["drug_id"], qty, it.get("free_text") or ""))
+        if not need:
+            return {"reserved": 0, "already": False}
+        # تجميع نفس الصنف لو متكرر في الطلبية
+        merged = {}
+        for did, qty, _name in need:
+            merged[did] = merged.get(did, 0) + qty
+        try:
+            for did, qty in merged.items():
+                on_hand = _on_hand(db, did)
+                reserved = reserved_units(db, did)
+                if on_hand - reserved < qty:
+                    d = db.conn.execute("SELECT trade_en, trade_ar FROM drugs WHERE id=?",
+                                        (did,)).fetchone()
+                    name = (d["trade_ar"] or d["trade_en"]) if d else str(did)
+                    raise ValueError(
+                        "المتاح من «%s» مش كفاية: المتاح %.0f والمطلوب %d"
+                        % (name, max(0, on_hand - reserved), qty))
+            now = _now()
+            for did, qty in merged.items():
+                db.conn.execute(
+                    "INSERT INTO delivery_reservations"
+                    " (order_id, drug_id, qty_units, created_at, created_by)"
+                    " VALUES (?,?,?,?,?)", (order_id, did, qty, now, user or ""))
+            db.conn.commit()
+        except Exception:
+            try:
+                db.conn.rollback()
+            except Exception:
+                pass
+            raise
+    o = get_order(db, order_id) or {}
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_reserve",
+                 "%s reserved %d units" % (o.get("order_no") or order_id,
+                                           sum(merged.values())))
+    return {"reserved": sum(merged.values()), "already": False}
+
+
+def _close_reservations(db, order_id, reason, user):
+    rows = _order_reservations(db, order_id)
+    if not rows:
+        return 0
+    db.conn.execute(
+        "UPDATE delivery_reservations SET released_at=?, release_reason=?"
+        " WHERE order_id=? AND (released_at IS NULL OR released_at='')",
+        (_now(), reason, order_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_reserve_" + reason, str(order_id))
+    return len(rows)
+
+
+def release_order_reservations(db, order_id, reason="released", user=""):
+    """الحجز بيتفك: مرتجع، إلغاء، أو تحرير تلقائي. الكمية بترجع متاحة."""
+    return _close_reservations(db, order_id, reason or "released", user)
+
+
+def consume_order_reservations(db, order_id, user=""):
+    """الحجز بيتاكل مع الفاتورة — مش بيتضاف عليها."""
+    return _close_reservations(db, order_id, "delivered", user)
+
+
+def reconcile_reservations(db, drug_id, user=""):
+    """بعد بيع من الكاشير: لو باع كمية محجوزة، الحجز بيتقصّر على المتاح.
+
+    الفرق إن البضاعة خرجت فعلاً في فاتورة، فمينفعش تفضل محجوزة لطلبية
+    تانية — وإلا الطلبية تفشل عند التسليم بسبب حجز مش حقيقي.
+    """
+    try:
+        on_hand = _on_hand(db, drug_id)
+        reserved = reserved_units(db, drug_id)
+        excess = reserved - on_hand
+        if excess <= 0:
+            return 0
+        rows = db.conn.execute(
+            "SELECT id, qty_units FROM delivery_reservations WHERE drug_id=?"
+            " AND (released_at IS NULL OR released_at='') ORDER BY id DESC",
+            (drug_id,)).fetchall()
+        freed = 0
+        now = _now()
+        for r in rows:
+            if excess <= 0:
+                break
+            qty = int(r["qty_units"] or 0)
+            take = min(qty, excess)
+            if take >= qty:
+                db.conn.execute(
+                    "UPDATE delivery_reservations SET released_at=?,"
+                    " release_reason='sold_at_counter' WHERE id=?", (now, r["id"]))
+            else:
+                db.conn.execute(
+                    "UPDATE delivery_reservations SET qty_units=qty_units-? WHERE id=?",
+                    (take, r["id"]))
+            excess -= take
+            freed += take
+        db.conn.commit()
+        if freed and hasattr(db, "audit"):
+            db.audit(user or "", "delivery_reserve_overridden",
+                     "drug %s — %d وحدة اتباعت من الكاشير فالحجز اتقصّر"
+                     % (drug_id, freed))
+        return freed
+    except Exception:
+        try:
+            db.conn.rollback()
+        except Exception:
+            pass
+        return 0
+
+
+def auto_release_stale(db, user="system"):
+    """تحرير تلقائي لأي حجز قعد أكتر من المدة المحددة (24 ساعة افتراضي)."""
+    hours = reserve_hours(db)
+    cutoff = (datetime.datetime.now() - datetime.timedelta(hours=hours)
+              ).strftime("%Y-%m-%d %H:%M:%S")
+    rows = db.conn.execute(
+        "SELECT id, order_id FROM delivery_reservations"
+        " WHERE (released_at IS NULL OR released_at='') AND created_at<>''"
+        "   AND created_at < ?", (cutoff,)).fetchall()
+    if not rows:
+        return 0
+    now = _now()
+    orders = set()
+    for r in rows:
+        db.conn.execute(
+            "UPDATE delivery_reservations SET released_at=?, release_reason='auto'"
+            " WHERE id=?", (now, r["id"]))
+        orders.add(r["order_id"])
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        for oid in orders:
+            db.audit(user, "delivery_reserve_auto_release",
+                     "order %s — تحرير تلقائي بعد %.0f ساعة" % (oid, hours))
+    return len(rows)
 
 
 # ------------------------------------------------------------ لصق الواتساب
@@ -548,6 +779,9 @@ def deliver_order(db, order_id, user, shift_id=None):
         " sale_id=?, deliver_shift_id=?, total=? WHERE id=?",
         (_now(), sale_id, shift_id, float(total), order_id))
     db.conn.commit()
+    # v6.75: الحجز بيتاكل هنا — البيع نفسه هو اللي حرّك المخزون مرة واحدة،
+    # فلو سيبنا الحجز مفتوح كان هيتحسب مرتين.
+    consume_order_reservations(db, order_id, user)
     if hasattr(db, "audit"):
         db.audit(user or "", "delivery_delivered",
                  "%s -> %s total=%.2f" % (o["order_no"], invoice_no, float(total)))
@@ -577,6 +811,7 @@ def refuse_order(db, order_id, user, shift_id=None, reason=""):
     db.conn.execute(
         "UPDATE delivery_orders SET status='refused' WHERE id=?", (order_id,))
     db.conn.commit()
+    release_order_reservations(db, order_id, "refused", user)
     if hasattr(db, "audit"):
         db.audit(user or "", "delivery_refused",
                  "%s — %s — %s" % (o["order_no"], note, reason or ""))

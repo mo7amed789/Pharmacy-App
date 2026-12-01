@@ -2029,6 +2029,9 @@ def _drug_json(d):
         "units_per_box": units_per_box(d),
         "stock_units": d.get("stock_units", 0),
         "stock_boxes": d.get("stock_boxes", 0),
+        # v6.75: المتاح بعد الحجز + اللي على الرف فعلاً
+        "stock_units_on_hand": d.get("stock_units_on_hand", d.get("stock_units", 0)),
+        "reserved_units": d.get("reserved_units", 0),
     }
 
 
