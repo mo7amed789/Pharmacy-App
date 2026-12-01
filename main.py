@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.87 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.88 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1028,6 +1028,30 @@ def _show_fatal_error(title, summary, detail=""):
         pass
 
 
+def _show_first_run_passwords(passwords):
+    """v6.88: كلمات سر أول تشغيل — بتتعرض مرة واحدة وبس.
+
+    مفيش طريقة تتعرض تاني: مش متخزنة في أي مكان كنص، والحساب مجبور
+    يغيّرها أول دخول. اللي على الشاشة هنا هو الفرصة الوحيدة لحفظها.
+    """
+    lines = ["دي كلمات السر الأولى للبرنامج. هتظهر مرة واحدة بس — "
+             "احفظها في مكان آمن قبل ما تقفل الرسالة.", ""]
+    for user in ("admin", "cashier"):
+        if user in passwords:
+            lines.append("%s:  %s" % (user, passwords[user]))
+    lines += ["", "أول ما تدخل بالحساب، البرنامج هيطلب منك تغيّر كلمة السر."]
+    msg = "\n".join(lines)
+    try:
+        ui_dialogs.showinfo("كلمات السر الأولى", msg, parent=None)
+        return
+    except Exception:
+        pass
+    try:
+        print(msg)
+    except Exception:
+        pass
+
+
 def main():
     _enable_dpi_awareness()
     # Fractional scaling (125% / 150% / 175%) must not round the UI up into a
@@ -1080,6 +1104,17 @@ def main():
             return
 
     _startup_log("app start: database ok")
+    # v6.88: أول تشغيل على قاعدة جديدة — كلمة سر عشوائية بدل admin123،
+    # بتتعرض مرة واحدة. قاعدة موجودة مبتتلمسش (الدالة بترجع {} بنفسها).
+    try:
+        _first_run = db.rotate_first_run_passwords()
+    except Exception as _e:
+        _first_run = {}
+        _startup_log("first-run passwords failed: %s" % type(_e).__name__)
+    if _first_run:
+        _startup_log("first-run passwords issued for %d account(s)"
+                     % len(_first_run))
+        _show_first_run_passwords(_first_run)
     try:
         login = LoginWindow(db, log_fn=_startup_log)
         user = login.run()
