@@ -99,13 +99,18 @@ class DeliveryTabsMixin:
         b_act.clicked.connect(self.dlv_toggle_active)
         b_settle = PushButton("🧾 تسوية كاش السواق")
         b_settle.clicked.connect(self.dlv_settle_driver)
+        b_ack = PushButton("✔ بلّغت السواقين")
+        b_ack.clicked.connect(self.dlv_ack_reissued)
         head.addStretch(1)
-        for b in (b_add, b_code, b_float, b_act, b_settle):
+        for b in (b_add, b_code, b_float, b_act, b_settle, b_ack):
             head.addWidget(b)
         drv.addLayout(head)
-        drv.addWidget(CaptionLabel(
-            "الاسم المستعار هو اللي بيظهر في الفواتير والتقارير. الكود بيتكتب كل مرة "
-            "السواق يستلم طلبية — تغييره بيوقف القديم على طول، والتغيير بيتسجل في اللوج."))
+        self.lbl_drv_note = CaptionLabel(
+            "الاسم المستعار هو اللي بيظهر في الفواتير والتقارير. الكود ٦ أرقام "
+            "وبيتكتب كل مرة السواق يستلم طلبية — بيتعرض مرة واحدة وقت ما بيتولد "
+            "أو يتغير، ومبيتخزنش كنص. تغييره بيوقف القديم على طول.")
+        self.lbl_drv_note.setWordWrap(True)
+        drv.addWidget(self.lbl_drv_note)
         self.tree_drv = TableWidget()
         ui_theme.configure_table(
             self.tree_drv, ("#", "الاسم الحقيقي", "الاسم المستعار", "الموبايل",
@@ -120,6 +125,9 @@ class DeliveryTabsMixin:
         sl.setContentsMargins(12, 10, 12, 10)
         sl.setSpacing(6)
         sl.addWidget(StrongBodyLabel("إعدادات الدليفري (للصيدلية دي):"))
+        self.lbl_net = CaptionLabel("الشبكات المسموحة للدريفر: —")
+        self.lbl_net.setWordWrap(True)
+        sl.addWidget(self.lbl_net)
         row1 = QHBoxLayout()
         self.chk_dlv_enabled = CheckBox("الدليفري مفعّل")
         self.chk_dlv_enabled.stateChanged.connect(lambda _s: self.dlv_save_settings())
@@ -216,11 +224,48 @@ class DeliveryTabsMixin:
         if not hasattr(self, "tree_drv"):
             return
         rows = delivery.list_drivers(self.db, active_only=False)
+        # v6.82: أكواد السواقين القديمة (٤ أرقام) اتبدلت بأكواد ٦ أرقام
+        # مخزّنة hash. بنقول للصيدلي بالاسم لحد ما يأكد إنه بلّغهم.
+        try:
+            reissued = (self.db.get_setting("delivery_codes_legacy", "") or "").strip()
+        except Exception:
+            reissued = ""
+        # v6.82: شبكة مسموحة + أي محاولة اتصال اترفضت — عشان الصيدلي يعرف
+        # في لمحة إن سواق على شبكة مش مسموحة بدل ما الموضوع يفضل صامت.
+        try:
+            import firewall as _fw
+            nets = "، ".join(_fw.allowed_subnets())
+            refusals = _fw.refusal_summary(self.db)
+        except Exception:
+            nets, refusals = "", ""
+        if hasattr(self, "lbl_net"):
+            self.lbl_net.setText("الشبكات المسموحة للدريفر: %s" % (nets or "—"))
+        if hasattr(self, "lbl_drv_note"):
+            base = ("الاسم المستعار هو اللي بيظهر في الفواتير والتقارير. الكود ٦ أرقام "
+                    "وبيتكتب كل مرة السواق يستلم طلبية — بيتعرض مرة واحدة وقت ما بيتولد "
+                    "أو يتغير، ومبيتخزنش كنص. تغييره بيوقف القديم على طول.")
+            if refusals:
+                base = refusals + "\n" + base
+            if reissued:
+                self.lbl_drv_note.setText(
+                    "أكواد السواقين القديمة (٤ أرقام) بقت مخزّنة مشفّرة ولسه شغّالة "
+                    "زي ما هي: %s. ننصح تعمل لكل واحد كود جديد ٦ أرقام من "
+                    "«تغيير الكود» لما يكون قدامك، وبعدها اضغط «✔ بلّغت السواقين»."
+                    % reissued)
+            else:
+                self.lbl_drv_note.setText(base)
         ui_theme.set_table_rows(self.tree_drv, [
             (d["id"], d["full_name"], d["alias"] or "—", d["phone"] or "",
-             d["code"], money(d["cash_float"]),
+             ("•••• قديم" if d.get("code_legacy") else "••••••")
+             if (d.get("code_hash") or "") else "—",
+             money(d["cash_float"]),
              "شغّال" if d["active"] else "موقوف")
             for d in rows])
+
+    def dlv_ack_reissued(self):
+        """v6.82: الصيدلي أكّد إنه بلّغ السواقين بأكوادهم الجديدة."""
+        self.db.set_setting("delivery_codes_legacy", "")
+        self.dlv_refresh_drivers()
 
     def _dlv_selected_driver(self):
         idx = ui_theme.selected_row_index(self.tree_drv)
@@ -258,19 +303,21 @@ class DeliveryTabsMixin:
         def save():
             try:
                 code = ents["code"].text().strip()
-                did = delivery.add_driver(
+                did, new_code = delivery.add_driver_with_code(
                     self.db, ents["full_name"].text(), ents["alias"].text(),
                     ents["phone"].text(), safe_float(ents["cash_float"].text()),
                     code=code or None, user=self.username)
             except ValueError as e:
                 self._dlv_err(str(e))
                 return
-            d = delivery.get_driver(self.db, did)
             win.accept()
             self.dlv_refresh_drivers()
+            # v6.82: الكود بيتعرض هنا مرة واحدة بس — مش متخزّن كنص في أي
+            # مكان، فلو ضاع لازم يتعمل واحد جديد.
             self._dlv_info("تمت إضافة السواق.\nالكود بتاعه: %s\n\n"
-                           "الكود ده هو اللي بيكتبه كل مرة يستلم طلبية." % d["code"],
-                           title="تم")
+                           "الكود ده بيظهر مرة واحدة بس — اكتبه/بلّغه للسواق "
+                           "دلوقتي. لو ضاع، اضغط «تغيير الكود» وتطلع واحد جديد."
+                           % new_code, title="تم")
 
         b = PrimaryPushButton("حفظ")
         b.clicked.connect(save)
@@ -284,7 +331,8 @@ class DeliveryTabsMixin:
             return
         code, ok = QInputDialog.getText(
             self, "تغيير كود السواق",
-            "الكود الجديد لـ %s (أرقام، سيبه فاضي والنظام يولّد واحد):" % delivery.display_name(d))
+            "الكود الجديد لـ %s (٦ أرقام، أو سيبه فاضي والنظام يولّد واحد):"
+            % delivery.display_name(d))
         if not ok:
             return
         try:
@@ -294,7 +342,9 @@ class DeliveryTabsMixin:
             self._dlv_err(str(e))
             return
         self.dlv_refresh_drivers()
-        self._dlv_info("الكود اتغير.\nالجديد: %s\nالقديم وقف على طول." % new, title="تم")
+        self._dlv_info("الكود اتغير.\nالجديد: %s\n\nالقديم وقف على طول، "
+                       "والكود الجديد بيظهر مرة واحدة بس — بلّغه للسواق دلوقتي." % new,
+                       title="تم")
 
     def dlv_set_float(self):
         d = self._dlv_selected_driver()
