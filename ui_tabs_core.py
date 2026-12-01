@@ -421,18 +421,6 @@ class CoreTabsMixin:
         btn_scan.clicked.connect(self.pos_scan)
         top.addWidget(btn_scan)
 
-        top.addSpacing(10)
-        top.addWidget(BodyLabel("بحث بالاسم / المادة الفعالة:"))
-        self.e_search = SearchLineEdit()
-        self.e_search.setPlaceholderText("اكتب اسم الدواء أو المادة الفعالة...")
-        self.e_search.setMinimumWidth(150)
-        self.e_search.textChanged.connect(lambda _t: self._debounce("pos_search", 120, self.pos_search_refresh))
-        self.e_search.returnPressed.connect(self.pos_search_enter)
-        top.addWidget(self.e_search, 1)
-
-        btn_s = PushButton("بحث")
-        btn_s.clicked.connect(self.pos_search_refresh)
-        top.addWidget(btn_s)
         tab.addWidget(top_card)
 
         tab.addWidget(CaptionLabel("F2 للانتقال للباركود  •  F9 لإتمام البيع  •  F1 للاختصارات  •  اضغط مرتين على الدواء لإضافته للفاتورة"))
@@ -449,6 +437,22 @@ class CoreTabsMixin:
         left = QVBoxLayout(left_card)
         left.setContentsMargins(12, 12, 12, 12)
         left.setSpacing(8)
+        # v6.55: خانة البحث فوق النتائج مباشرة (كانت في آخر صف الباركود)،
+        # والتركيز الأول بيفضل على الباركود لأن الكاشير بيمسح بالباركود.
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
+        search_row.addWidget(BodyLabel("بحث بالاسم / المادة الفعالة:"))
+        self.e_search = SearchLineEdit()
+        self.e_search.setPlaceholderText("اكتب اسم الدواء أو المادة الفعالة...")
+        self.e_search.setMinimumWidth(150)
+        self.e_search.textChanged.connect(lambda _t: self._debounce("pos_search", 120, self.pos_search_refresh))
+        self.e_search.returnPressed.connect(self.pos_search_enter)
+        search_row.addWidget(self.e_search, 1)
+        btn_s = PushButton("بحث")
+        btn_s.clicked.connect(self.pos_search_refresh)
+        search_row.addWidget(btn_s)
+        left.addLayout(search_row)
+
         left.addWidget(StrongBodyLabel("نتائج البحث (اضغط مرتين للإضافة):"))
         self.list_search = self.make_drug_search_tree(min_height=110)
         self.list_search.drugActivated.connect(lambda _d: self.pos_add_selected())
