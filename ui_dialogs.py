@@ -57,6 +57,11 @@ def _resolve_parent(parent):
     return win
 
 
+# v6.77: رسالة واحدة في المرة الواحدة. نافذة فوق نافذة كانت بتسيب
+# البرنامج معلّق عند الكاشير (القفل بيتعلق على أول نافذة ومش بيرجع).
+_OPEN_DIALOGS = []
+
+
 def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
     msg = str(message or "")
     p = ui_theme.palette(_THEME_NAME, _ACCENT)
@@ -64,19 +69,17 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
     fg, _bg = ui_theme.status_colors(col_kind, _THEME_NAME, _ACCENT)
     host = _resolve_parent(parent)
 
-    # Use Fluent MessageBox overlay when we have a visible host window and short message
-    if host is not None and host.isVisible() and msg.count("\n") <= 12 and len(msg) <= 700:
+    # v6.77: بدل طبقة الفلونت اللي بتغطي الشاشة كلها (mask + أنيميشن شفافية)
+    # بنستخدم نافذة صغيرة من عندنا: مفيش قناع بيتعلق، ومفيش حركة بتحجز
+    # حلقة الأحداث، وبترجع فوراً لما تتقفل.
+    if _OPEN_DIALOGS:
+        # نافذة مفتوحة بالفعل: منفتحش واحدة جواها (ده اللي كان بيعلّق البرنامج)
         try:
-            box = MessageBox(f"{icon}  {title}", msg, host)
-            box.yesButton.setText("نعم" if yes_no else "حسناً")
-            if yes_no:
-                box.cancelButton.setText("لا")
-            else:
-                box.cancelButton.hide()
-                box.buttonLayout.insertStretch(0, 1)
-            return bool(box.exec())
+            if host is not None:
+                host.setEnabled(True)
         except Exception:
             pass
+        return False if yes_no else True
 
     # Standalone / long-text / pre-window themed dialog
     dlg = QDialog(host)
@@ -149,8 +152,31 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
     root.addLayout(btns)
     ui_theme.fit_dialog_widget(dlg, 560 if is_long else 440, 380 if is_long else 210)
     dlg.adjustSize()
-    ui_theme.apply_win11_window_style(dlg, _THEME_NAME, _ACCENT)
-    dlg.exec()
+    try:
+        dlg.setWindowModality(Qt.ApplicationModal)
+    except Exception:
+        pass
+    _OPEN_DIALOGS.append(dlg)
+    try:
+        dlg.exec()
+    finally:
+        try:
+            _OPEN_DIALOGS.remove(dlg)
+        except ValueError:
+            pass
+        # v6.77: التنظيف بعد القفل — مفيش قناع فاضل ومفيش نافذة معطّلة
+        try:
+            dlg.hide()
+            dlg.deleteLater()
+        except Exception:
+            pass
+        try:
+            if host is not None:
+                host.setEnabled(True)
+                host.raise_()
+                host.activateWindow()
+        except Exception:
+            pass
     return result["val"]
 
 
