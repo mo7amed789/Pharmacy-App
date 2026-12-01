@@ -3828,6 +3828,123 @@ class DB:
         rows = self.conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
+    # ---------- extra reports (v6.44) ----------
+    def report_customer_sales(self, date_from, date_to, limit=500):
+        """Sales per customer over a period: invoices, total, paid and the
+        unpaid part. Walk-in sales (no customer) are grouped under one row
+        so the totals still match the day's takings."""
+        date_from, date_to = _validate_day(date_from), _validate_day(date_to)
+        if date_from > date_to:
+            raise ValueError("تاريخ البداية بعد النهاية")
+        rows = self.conn.execute("""
+            SELECT s.customer_id AS customer_id,
+              COALESCE(NULLIF(c.name,''),'بدون عميل') AS customer,
+              COUNT(*) AS invoices,
+              ROUND(SUM(s.total),2) AS total,
+              ROUND(SUM(s.paid),2) AS paid,
+              ROUND(SUM(s.total - s.paid),2) AS unpaid
+            FROM sales s LEFT JOIN customers c ON c.id=s.customer_id
+            WHERE s.status='completed' AND s.date>=? AND s.date<=?""" + self._ssql("s.") + """
+            GROUP BY s.customer_id ORDER BY total DESC LIMIT ?
+        """, (date_from, date_to, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def report_sales_by_manufacturer(self, date_from, date_to, limit=500):
+        """Sales grouped by the drug's manufacturer (الشركة المصنعة)."""
+        date_from, date_to = _validate_day(date_from), _validate_day(date_to)
+        if date_from > date_to:
+            raise ValueError("تاريخ البداية بعد النهاية")
+        rows = self.conn.execute("""
+            SELECT COALESCE(NULLIF(TRIM(d.company),''),'غير محدد') AS company,
+              SUM(si.qty_units) AS units,
+              ROUND(SUM(si.line_total),2) AS total,
+              ROUND(SUM(si.line_total - si.qty_units*si.buy_price_unit),2) AS profit
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id
+            JOIN drugs d ON d.id=si.drug_id
+            WHERE s.status='completed' AND s.date>=? AND s.date<=?""" + self._ssql("s.") + """
+            GROUP BY company ORDER BY total DESC LIMIT ?
+        """, (date_from, date_to, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def report_item_movement(self, drug_id, date_from, date_to):
+        """حركة صنف خلال فترة: opening stock, every movement kind in the
+        period, and the closing stock. Opening is derived from the CURRENT
+        stock minus the net of the period's movements, so the three numbers
+        always reconcile."""
+        date_from, date_to = _validate_day(date_from), _validate_day(date_to)
+        if date_from > date_to:
+            raise ValueError("تاريخ البداية بعد النهاية")
+        drug = self.get_drug(int(drug_id))
+        if not drug:
+            raise ValueError("الدواء غير موجود")
+        rows = self.conn.execute("""
+            SELECT kind, COALESCE(SUM(qty_units),0) AS qty, COUNT(*) AS times
+            FROM stock_movements
+            WHERE drug_id=? AND date(created_at)>=? AND date(created_at)<=?
+            GROUP BY kind ORDER BY kind
+        """, (int(drug_id), date_from, date_to)).fetchall()
+        # stock_movements.qty_units is stored signed (sale/purchase_return are
+        # negative, purchase/return positive, adjust either), so the period net
+        # is simply the sum of the stored quantities.
+        movements = [dict(r) for r in rows]
+        net = sum(int(m["qty"] or 0) for m in movements)
+        closing = int(drug.get("stock_units") or 0)
+        return {"drug": drug, "date_from": date_from, "date_to": date_to,
+                "opening": closing - net, "closing": closing, "net": net,
+                "movements": movements}
+
+    def report_item_margin(self, date_from, date_to, limit=500):
+        """هامش الربح لكل صنف: revenue, cost, profit and margin percent."""
+        date_from, date_to = _validate_day(date_from), _validate_day(date_to)
+        if date_from > date_to:
+            raise ValueError("تاريخ البداية بعد النهاية")
+        rows = self.conn.execute("""
+            SELECT d.trade_en, d.trade_ar,
+              SUM(si.qty_units) AS units,
+              ROUND(SUM(si.line_total),2) AS revenue,
+              ROUND(SUM(si.qty_units*si.buy_price_unit),2) AS cost,
+              ROUND(SUM(si.line_total - si.qty_units*si.buy_price_unit),2) AS profit,
+              CASE WHEN SUM(si.line_total)>0
+                THEN ROUND(100.0*SUM(si.line_total - si.qty_units*si.buy_price_unit)/SUM(si.line_total),2)
+                ELSE 0 END AS margin_pct
+            FROM sale_items si JOIN sales s ON s.id=si.sale_id
+            JOIN drugs d ON d.id=si.drug_id
+            WHERE s.status='completed' AND s.date>=? AND s.date<=?""" + self._ssql("s.") + """
+            GROUP BY si.drug_id ORDER BY profit DESC LIMIT ?
+        """, (date_from, date_to, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def report_pending_invoices(self):
+        """الفواتير المعلقة: phone invoices saved but never closed/printed."""
+        rows = self.conn.execute("""
+            SELECT s.*, COALESCE(cu.name,'') AS customer_name
+            FROM sales s LEFT JOIN customers cu ON cu.id=s.customer_id
+            WHERE s.status='completed' AND s.source='mobile'
+            AND (s.printed_at IS NULL OR s.printed_at='')""" + self._ssql("s.") + """
+            ORDER BY s.id
+        """).fetchall()
+        out = [dict(r) for r in rows]
+        return out, _round(sum(float(r.get("total") or 0) for r in out))
+
+    def close_pending_invoices(self, sale_ids, user=""):
+        """Close (mark as printed) the given pending invoices. Audited, and
+        it only stamps printed_at - no total, item or stock value moves."""
+        ids = [int(i) for i in (sale_ids or [])]
+        if not ids:
+            raise ValueError("لا توجد فواتير محددة")
+        closed = 0
+        for sid in ids:
+            cur = self.conn.execute(
+                "UPDATE sales SET printed_at=? WHERE id=? AND status='completed'"
+                " AND (printed_at IS NULL OR printed_at='')", (_now(), sid))
+            if cur.rowcount:
+                closed += 1
+        self._audit_row(user or self.actor, "close_pending_invoices",
+                        "%d فاتورة معلقة" % closed, entity="sale", entity_id=None,
+                        after={"closed": closed, "ids": ids[:50]})
+        self.conn.commit()
+        return closed
+
     def report_inventory_value(self):
         rows = self.conn.execute(
             """SELECT d.trade_en, d.trade_ar, SUM(b.qty_units) units,
