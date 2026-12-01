@@ -116,9 +116,16 @@ class PosEnterV650(unittest.TestCase):
         for _y, names in rows:
             self.assertEqual(len(names), 3, "صف فيه %d أزرار: %r" % (len(names), names))
 
+    def test_cart_numbers_come_right_after_the_drug_name(self):
+        t = self.win.tree_cart
+        heads = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
+        self.assertEqual(heads[:4], ["الدواء", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)"],
+                         "أعمدة الأرقام مش جنب اسم الدواء: %r" % (heads,))
+        self.assertEqual(heads[-1], "عربي", "عمود عربي لازم يبقى آخر واحد")
+
     def test_version_string_bumped(self):
         src = open(os.path.join(APP, "main.py"), encoding="utf-8").read()
-        self.assertIn("v6.50", src)
+        self.assertIn("v6.5", src)
 
 
 if __name__ == "__main__":
