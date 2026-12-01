@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.56 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.57 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -635,7 +635,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_built[idx] = True
         page = self._tab_widgets[idx]
         builder(page)
-        # v6.56: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
+        # v6.57: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
         # فمفيش مربعات فاضية على ويندوز.
         try:
             import ui_icons
@@ -830,11 +830,11 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
     def _live_update_status_label(self):
         if not hasattr(self, "lbl_live_update"):
             return
-        now = datetime.now().strftime("%H:%M:%S")
+        now = datetime.now().strftime("%H:%M")  # v6.57: ساعة ودقيقة، زي باقي الشاشات
         if self._live_last_ok:
-            self.lbl_live_update.setText("🟢 متصل — آخر تحديث: %s (كل 3 ثوانٍ)" % now)
+            self.lbl_live_update.setText("متصل — آخر تحديث: %s (كل 3 ثوانٍ)" % now)
         else:
-            self.lbl_live_update.setText("🔴 غير متصل — آخر محاولة: %s" % now)
+            self.lbl_live_update.setText("غير متصل — آخر محاولة: %s" % now)
 
     # ---------- Global Exception Handler ----------
     def _install_error_logging(self):
