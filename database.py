@@ -1909,6 +1909,11 @@ class DB:
                          "shift_count_tolerance", "shift_diff_reason")
 
     def set_setting(self, key, value):
+        # v6.90: الإعدادات اللي بتلمس الفلوس أو التنبيهات أو اسم الصيدلية
+        # مكتوبة من شاشة المدير بس. الحماية هنا بتقفل طريق الـPython console
+        # من غير ما تغيّر أي حاجة في شغل الكاشير (هو مش بيكتب المفاتيح دي).
+        if str(key) in self._TRACKED_SETTINGS:
+            self._guard_admin()
         if key in self._TRACKED_SETTINGS or str(key).startswith("receipt_") or str(key).startswith("printer"):
             _old = self.get_setting(key, "")
             if str(_old) != str(value):
@@ -4501,6 +4506,9 @@ class DB:
         imported, with the row number in the error), then all rows are
         written in ONE transaction — a bad file can no longer leave a
         half-imported catalogue behind."""
+        # v6.90: استيراد ملف أصناف بيغيّر أسعار ومخزون — للمدير بس.
+        if (user or getattr(self, "actor", "") or "").strip():
+            self._guard_admin()
         parsed = []
         with open(path, newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
