@@ -2513,6 +2513,22 @@ class DB:
             (drug_id, _today())).fetchone()
         return int(row[0])
 
+    def available_stock(self, drug_id):
+        """v6.76: اللي فعلاً متاح للبيع = القابل للبيع − المحجوز للدليفري.
+
+        نفس رقم sellable_stock لما مفيش أي حجز، وبيقل بس لما تكون فيه
+        طلبية دليفري خرجت مع السواق ولسه ما اتسلمتش."""
+        base = self.sellable_stock(drug_id)
+        try:
+            row = self.conn.execute(
+                "SELECT COALESCE(SUM(qty_units),0) s FROM delivery_reservations"
+                " WHERE drug_id=? AND (released_at IS NULL OR released_at='')",
+                (drug_id,)).fetchone()
+            reserved = int(row["s"] or 0) if row else 0
+        except Exception:
+            reserved = 0
+        return max(0, base - reserved)
+
     @_atomic
     def adjust_stock(self, drug_id, qty_units_delta, reason, user, batch_no="", expiry=""):
         c = self.conn.cursor()
