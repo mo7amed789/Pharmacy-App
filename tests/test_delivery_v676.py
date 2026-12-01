@@ -52,7 +52,7 @@ class AvailabilityReservationTests(unittest.TestCase):
             entered_by="admin", delivery_fee=0, payment_mode="cod", when="2026-12-01")
         delivery.mark_prepared(self.db, oid, "نورهان")
         delivery.mark_picked(self.db, oid, delivery.add_driver(
-            self.db, "سواق", code="1234", user="admin"))
+            self.db, "سواق", code="123456", user="admin"))
         return oid
 
     # مفيش حجز = نفس الرقم اللي بيتعرض النهارده بالظبط
