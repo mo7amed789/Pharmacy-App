@@ -280,8 +280,16 @@ class DeliveryTabsMixin:
         QMessageBox.information(self, title, msg)
 
     def _dlv_err(self, msg):
+        """v6.83: QMessageBox ملهاش showerror — النداء القديم كان بيرمي
+        AttributeError في نفس اللحظة اللي المفروض تظهر فيها الرسالة."""
+        try:
+            import ui_dialogs
+            ui_dialogs.showerror("خطأ", msg, parent=self)
+            return
+        except Exception:
+            pass
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.showerror(self, "خطأ", msg)
+        QMessageBox.warning(self, "خطأ", msg)
 
     def dlv_add_driver(self):
         win = QDialog(self)
@@ -309,6 +317,11 @@ class DeliveryTabsMixin:
                     code=code or None, user=self.username)
             except ValueError as e:
                 self._dlv_err(str(e))
+                return
+            except Exception as e:
+                # v6.83: أي خطأ تاني بيتسجل بتفاصيله، والشاشة بتقول جملة واحدة
+                import errors
+                errors.report(e, "add_driver", action="إضافة السواق", parent=win)
                 return
             win.accept()
             self.dlv_refresh_drivers()
