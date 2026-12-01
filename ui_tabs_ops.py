@@ -143,6 +143,7 @@ class OpsTabsMixin:
             ("📊 تصدير تقرير اليوم Excel", self.export_daily_xlsx),
             ("📊 تصدير الأكثر مبيعاً Excel", self.export_best_xlsx),
             ("📊 تصدير قيمة المخزون Excel", self.export_inventory_xlsx),
+            ("📈 التقارير الإضافية", self.extra_reports_dialog),
             ("🖨️ طباعة تقرير اليوم", self.print_daily_report),
             ("🖨️ طباعة المخزون", self.print_inventory),
             ("📥 تصدير تقرير اليوم CSV", self.export_daily_csv),
@@ -1240,6 +1241,198 @@ class OpsTabsMixin:
                       ("الإجمالي بسعر البيع", float(ts or 0))],
              "widths": (30, 18), "money_cols": (1,)},
         ])
+
+    # ---------- the five extra reports (v6.44) ----------
+    EXTRA_REPORTS = ("مبيعات العملاء", "مبيعات حسب الشركة المصنعة",
+                     "حركة صنف خلال فترة", "هامش الربح لكل صنف", "الفواتير المعلقة")
+
+    def _run_extra_report(self, name, dfrom, dto, drug_id=None):
+        """Return (title, header, rows, totals, subtitle) for one report."""
+        if name == "مبيعات العملاء":
+            data = self.db.report_customer_sales(dfrom, dto)
+            rows = [(r["customer"], r["invoices"], money(r["total"]),
+                     money(r["paid"]), money(r["unpaid"])) for r in data]
+            totals = [("عدد العملاء", len(data)),
+                      ("الإجمالي", money(sum(float(r["total"] or 0) for r in data))),
+                      ("المدفوع", money(sum(float(r["paid"] or 0) for r in data))),
+                      ("المتبقي", money(sum(float(r["unpaid"] or 0) for r in data)))]
+            header = ("العميل", "عدد الفواتير", "الإجمالي", "المدفوع", "المتبقي")
+        elif name == "مبيعات حسب الشركة المصنعة":
+            data = self.db.report_sales_by_manufacturer(dfrom, dto)
+            rows = [(r["company"], r["units"], money(r["total"]), money(r["profit"])) for r in data]
+            totals = [("عدد الشركات", len(data)),
+                      ("الإجمالي", money(sum(float(r["total"] or 0) for r in data))),
+                      ("الربح", money(sum(float(r["profit"] or 0) for r in data)))]
+            header = ("الشركة", "الوحدات", "الإجمالي", "الربح")
+        elif name == "حركة صنف خلال فترة":
+            if not drug_id:
+                raise ValueError("اختر الصنف أولاً")
+            info = self.db.report_item_movement(drug_id, dfrom, dto)
+            labels = {"sale": "بيع", "return": "مرتجع بيع", "purchase": "شراء",
+                      "purchase_return": "مرتجع شراء", "adjust": "تسوية",
+                      "edit_return": "تعديل/إرجاع"}
+            # signed quantities get an explicit sign behind an LRM so an
+            # Arabic (RTL) row cannot render -60 as "60-"
+            rows = [(labels.get(str(m["kind"]), m["kind"]), "\u200e%+d" % int(m["qty"] or 0),
+                     m["times"]) for m in info["movements"]]
+            totals = [("رصيد أول المدة", info["opening"]),
+                      ("صافي الحركة", "\u200e%+d" % int(info["net"] or 0)),
+                      ("رصيد آخر المدة", info["closing"])]
+            header = ("نوع الحركة", "الكمية (وحدة صغرى)", "عدد الحركات")
+            return ("حركة صنف — %s" % info["drug"]["trade_en"], header, rows, totals,
+                    "%s إلى %s" % (dfrom, dto))
+        elif name == "هامش الربح لكل صنف":
+            data = self.db.report_item_margin(dfrom, dto)
+            rows = [(r["trade_en"], r["units"], money(r["revenue"]), money(r["cost"]),
+                     money(r["profit"]), "%s%%" % r["margin_pct"]) for r in data]
+            totals = [("عدد الأصناف", len(data)),
+                      ("الإيراد", money(sum(float(r["revenue"] or 0) for r in data))),
+                      ("التكلفة", money(sum(float(r["cost"] or 0) for r in data))),
+                      ("الربح", money(sum(float(r["profit"] or 0) for r in data)))]
+            header = ("الصنف", "الوحدات", "الإيراد", "التكلفة", "الربح", "الهامش %")
+        else:
+            data, total = self.db.report_pending_invoices()
+            rows = [(r["invoice_no"], r["date"], r.get("customer_name") or "بدون عميل",
+                     money(r["total"])) for r in data]
+            totals = [("عدد الفواتير المعلقة", len(data)), ("إجمالي المعلق", money(total))]
+            header = ("فاتورة", "التاريخ", "العميل", "الإجمالي")
+            return ("الفواتير المعلقة", header, rows, totals, "غير مقفلة")
+        return (name, header, rows, totals, "%s إلى %s" % (dfrom, dto))
+
+    def extra_reports_dialog(self):
+        win = QDialog(self)
+        win.setWindowTitle("📈 التقارير الإضافية")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 1080, 680)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.addWidget(StrongBodyLabel("التقرير:"))
+        cb_rep = ComboBox()
+        cb_rep.addItems(list(self.EXTRA_REPORTS))
+        cb_rep.setMinimumWidth(240)
+        top.addWidget(cb_rep)
+        top.addWidget(BodyLabel("من:"))
+        e_from = LineEdit()
+        e_from.setText(date.today().isoformat())
+        e_from.setFixedWidth(120)
+        top.addWidget(e_from)
+        top.addWidget(BodyLabel("إلى:"))
+        e_to = LineEdit()
+        e_to.setText(date.today().isoformat())
+        e_to.setFixedWidth(120)
+        top.addWidget(e_to)
+        cb_drug = ComboBox()
+        cb_drug.setMinimumWidth(240)
+        cb_drug.setVisible(False)
+        top.addWidget(cb_drug)
+        top.addStretch(1)
+        lay.addLayout(top)
+
+        tree = TableWidget()
+        ui_theme.configure_table(tree, ("—",), (400,), stretch_cols=(0,), min_height=380)
+        lay.addWidget(tree, 1)
+        lbl = CaptionLabel("")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        state = {"data": None}
+
+        def load_drugs():
+            rows = self.db.search_drugs("", limit=400)
+            cb_drug.clear()
+            for d in rows:
+                cb_drug.addItem("%s — %s" % (d["trade_en"], d.get("trade_ar") or ""),
+                                userData=d["id"])
+
+        def run():
+            name = cb_rep.currentText()
+            dfrom = e_from.text().strip() or date.today().isoformat()
+            dto = e_to.text().strip() or date.today().isoformat()
+            drug_id = cb_drug.currentData() if name == "حركة صنف خلال فترة" else None
+            try:
+                title, header, rows, totals, subtitle = self._run_extra_report(
+                    name, dfrom, dto, drug_id)
+            except ValueError as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            state["data"] = (title, header, rows, totals, subtitle)
+            # the first column is the name, the rest are numbers: keep the
+            # numbers wide enough that a value never renders as "..."
+            ncols = max(1, len(header))
+            first = 260 if ncols > 1 else 900
+            rest = max(120, int((1000 - first) / max(1, ncols - 1))) if ncols > 1 else 900
+            widths = (first,) + (rest,) * (ncols - 1)
+            ui_theme.configure_table(tree, header, widths,
+                                     stretch_cols=(0,), min_height=380)
+            ui_theme.set_table_rows(tree, rows)
+            lbl.setText(" • ".join("%s: %s" % (k, v) for k, v in (totals or [])) or "لا توجد بيانات")
+
+        def on_report(_i=None):
+            is_move = cb_rep.currentText() == "حركة صنف خلال فترة"
+            cb_drug.setVisible(is_move)
+            if is_move and cb_drug.count() == 0:
+                load_drugs()
+            run()
+
+        def export():
+            if not state["data"]:
+                run()
+            if not state["data"]:
+                return
+            title, header, rows, totals, subtitle = state["data"]
+            body = [[c for c in r] for r in rows]
+            if totals:
+                body.append([])
+                body.extend([[k, v] for k, v in totals])
+            self._export_xlsx(excel_export.default_name("report", date.today().isoformat()),
+                              [{"name": title[:31], "title": title, "header": header,
+                                "rows": body, "money_cols": ()}])
+
+        def do_print():
+            if not state["data"]:
+                run()
+            if not state["data"]:
+                return
+            title, header, rows, totals, subtitle = state["data"]
+            self._choose_print_variant(title, header, rows, totals, subtitle)
+
+        def close_pending():
+            data, total = self.db.report_pending_invoices()
+            if not data:
+                messagebox.showinfo("تنبيه", "لا توجد فواتير معلقة", parent=win)
+                return
+            if not messagebox.askyesno(
+                    "إقفال المعلقة",
+                    "إقفال %d فاتورة معلقة بإجمالي %s؟\nلن يتغير أي إجمالي أو مخزون — يتم تعليمها كمقفلة فقط."
+                    % (len(data), money(total)), parent=win):
+                return
+            try:
+                n = self.db.close_pending_invoices([r["id"] for r in data], user=self.actor)
+            except ValueError as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            messagebox.showinfo("تم", "تم إقفال %d فاتورة" % n, parent=win)
+            run()
+
+        cb_rep.currentIndexChanged.connect(on_report)
+        btns = QHBoxLayout()
+        for text, fn in (("🔄 تشغيل", run), ("📊 تصدير Excel", export),
+                         ("🖨️ طباعة", do_print), ("✅ إقفال المعلقة", close_pending)):
+            b = PushButton(text)
+            b.clicked.connect(fn)
+            btns.addWidget(b)
+        btns.addStretch(1)
+        b_close = PushButton("إغلاق")
+        b_close.clicked.connect(win.accept)
+        btns.addWidget(b_close)
+        lay.addLayout(btns)
+
+        run()
+        win.exec()
 
     def _choose_print_variant(self, title, header, rows, totals=None, subtitle=""):
         """A4 / مختصر / 80mm — the three variants the pharmacy asked for."""
