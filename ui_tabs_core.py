@@ -42,7 +42,7 @@ from qfluentwidgets import (
     TitleLabel,
 )
 
-from app_helpers import BASE, ar_date, money, safe_float, safe_int, strict_float, strict_int
+from app_helpers import BASE, ar_date, ar_datetime, money, safe_float, safe_int, strict_float, strict_int
 from database import (
     DB,
     allowed_units,
@@ -260,7 +260,7 @@ class CoreTabsMixin:
                 al_rows.append(("قرب انتهاء", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], b["expiry"])))
                 al_styles.append((p["warning"], p["warning_bg"]))
             if not al_rows:
-                al_rows.append(("✅", "لا توجد تنبيهات", "كل شيء تحت السيطرة"))
+                al_rows.append(("", "لا توجد تنبيهات", "كل شيء تحت السيطرة"))
                 al_styles.append((p["success"], p["success_bg"]))
             ui_theme.set_table_rows(self.tree_dash_alerts, al_rows, al_styles)
             self.update_topbar()
@@ -1581,7 +1581,7 @@ class CoreTabsMixin:
         lay.setContentsMargins(14, 12, 14, 12)
         tv = TableWidget()
         ui_theme.configure_table(tv, ("رقم التشغيلة", "تاريخ الصلاحية", "الكمية (حبة/وحدة)", "سعر شراء الوحدة"), (140, 140, 150, 140), stretch_cols=(0,), min_height=240)
-        rows = [(b["batch_no"], b["expiry"], b["qty_units"], money(b["buy_price_unit"]) if self.is_admin else "—") for b in self.db.batches_for(d["id"])]
+        rows = [(b["batch_no"], ar_date(b["expiry"]) if b["expiry"] else "بدون تاريخ", b["qty_units"], money(b["buy_price_unit"]) if self.is_admin else "—") for b in self.db.batches_for(d["id"])]
         ui_theme.set_table_rows(tv, rows)
         lay.addWidget(tv, 1)
         lay.addWidget(CaptionLabel("البيع يأخذ دائماً من أقرب تشغيلة تنتهي أولاً (FEFO)."))
@@ -1713,7 +1713,7 @@ class CoreTabsMixin:
         if total > len(shown):
             lines.append("\n… و %d صنف آخر. لعرضهم كاملين استخدم تبويب المخزون أو تصدير CSV." % (total - len(shown)))
         if not total:
-            lines.append("لا توجد نواقص حالياً ✅")
+            lines.append("لا توجد نواقص حالياً")
         messagebox.TextViewerDialog(self, "قائمة النواقص", "\n".join(lines)).exec()
 
     def show_expiry(self):
@@ -1724,10 +1724,10 @@ class CoreTabsMixin:
             expired = (b["expiry"] or "") < date.today().isoformat()
             lines.append("- %s — تشغيلة %s تنتهي %s، الكمية %s وحدة%s" % (
                 b["trade_en"], b["batch_no"], b["expiry"], b["qty_units"],
-                "  ⛔ منتهية — اعزلها ولا تبعها" if expired else "",
+                "  منتهية — اعزلها ولا تبعها" if expired else "",
             ))
         if not rows:
-            lines.append("لا توجد أصناف قريبة الانتهاء ✅")
+            lines.append("لا توجد أصناف قريبة الانتهاء")
         messagebox.TextViewerDialog(self, "قرب انتهاء الصلاحية (90 يوم)", "\n".join(lines), width=760).exec()
 
     def export_drugs(self):
@@ -2353,7 +2353,7 @@ class CoreTabsMixin:
         rows = self.db.customer_history(c["id"])
         lines = ["سجل مشتريات %s (دين حالي: %s):\n" % (c["name"], money(c["balance"]))]
         for s in rows:
-            lines.append("- %s | %s | %s | %s" % (s["invoice_no"], s["date"], money(s["total"]), s["status"]))
+            lines.append("- %s | %s | %s | %s" % (s["invoice_no"], ar_date(s["date"]), money(s["total"]), s["status"]))
         if not rows:
             lines.append("لا توجد مشتريات مسجلة بعد.")
         messagebox.TextViewerDialog(self, "سجل مشتريات: %s" % c["name"], "\n".join(lines)).exec()
