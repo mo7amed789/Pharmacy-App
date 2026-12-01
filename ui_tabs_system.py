@@ -135,6 +135,10 @@ class SystemTabsMixin:
         self.lbl_mobile_pin.setFont(ui_theme.qfont(20, bold=True))
         self.lbl_mobile_pin.setStyleSheet(f"color: {self.pal['accent']}; background: transparent;")
         pl.addWidget(self.lbl_mobile_pin)
+        # v6.53: الرمز مخفي افتراضياً، وزرار واحد بيظهره في الشاشتين مع بعض.
+        self.chk_show_pin_mobile = CheckBox("إظهار الرمز")
+        self.chk_show_pin_mobile.toggled.connect(self._toggle_pin_visible)
+        pl.addWidget(self.chk_show_pin_mobile)
         pl.addStretch(1)
         sl.addWidget(pin_box)
 
@@ -341,6 +345,32 @@ class SystemTabsMixin:
         except Exception:
             return "------"
 
+    # v6.53: مصدر واحد للرمز (settings.mobile_pin) وشاشتين بتقرأ منه،
+    # والرمز مخفي افتراضياً مع زرار إظهار واحد للاتنين.
+    def _pin_visible(self):
+        return bool(getattr(self, "_pin_shown", False)) and self.is_admin
+
+    def _pin_text(self, prefix=""):
+        pin = self.mobile_pin()
+        shown = pin if self._pin_visible() else "••••••"
+        return "%s%s" % (prefix, shown)
+
+    def _refresh_pin_labels(self):
+        if hasattr(self, "lbl_mobile_pin"):
+            self.lbl_mobile_pin.setText(self._pin_text())
+        if hasattr(self, "lbl_settings_pin"):
+            self.lbl_settings_pin.setText(self._pin_text("رمز الموبايل الحالي (PIN): "))
+
+    def _toggle_pin_visible(self, checked=False):
+        self._pin_shown = bool(checked) and self.is_admin
+        for name in ("chk_show_pin_mobile", "chk_show_pin_settings"):
+            box = getattr(self, name, None)
+            if box is not None and box.isChecked() != self._pin_shown:
+                box.blockSignals(True)
+                box.setChecked(self._pin_shown)
+                box.blockSignals(False)
+        self._refresh_pin_labels()
+
     def mobile_refresh(self):
         if not hasattr(self, "tree_mobile"):
             return
@@ -373,11 +403,7 @@ class SystemTabsMixin:
                 self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['danger']};")
                 self.lbl_mobile_url.setText("الرابط: —")
                 self.btn_mobile_start.setText("تشغيل السيرفر")
-            pin = self.mobile_pin()
-            pin_shown = pin if self.is_admin else "••••••"
-            self.lbl_mobile_pin.setText(pin_shown)
-            if hasattr(self, "lbl_settings_pin"):
-                self.lbl_settings_pin.setText("رمز الموبايل الحالي (PIN): %s" % pin_shown)
+            self._refresh_pin_labels()
         except Exception:
             pass
         self._mobile_update_url_list()
@@ -1145,8 +1171,14 @@ class SystemTabsMixin:
         l_pin = QVBoxLayout(c_pin)
         l_pin.setContentsMargins(14, 12, 14, 12)
         l_pin.addWidget(StrongBodyLabel("📱 الموبايل"))
-        self.lbl_settings_pin = BodyLabel("رمز الموبايل الحالي (PIN): %s" % self.mobile_pin())
+        self.lbl_settings_pin = BodyLabel("رمز الموبايل الحالي (PIN): ••••••")
         l_pin.addWidget(self.lbl_settings_pin)
+        self.chk_show_pin_settings = CheckBox("إظهار الرمز")
+        self.chk_show_pin_settings.toggled.connect(self._toggle_pin_visible)
+        l_pin.addWidget(self.chk_show_pin_settings)
+        # الشاشتين بيقروا نفس الحالة، فلو التبويب ده اتبنى بعد ما الرمز اتظهر
+        # يبقى لازم يعرض نفس اللي في تبويب الموبايل.
+        self._refresh_pin_labels()
         b_pin = PushButton("🔑 تغيير رمز الموبايل")
         b_pin.clicked.connect(self.regenerate_mobile_pin_ui)
         l_pin.addWidget(b_pin, 0, Qt.AlignLeft)
