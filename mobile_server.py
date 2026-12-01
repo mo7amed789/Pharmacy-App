@@ -1143,6 +1143,10 @@ def _make_handler(db_path, req_log=None):
                     # v6.72: صفحة السواق — بتتفتح على موبايله من شبكة
                     # الصيدلية. مفيش تطبيق ومفيش تسطيب، والكود هو اللي
                     # بيثبت مين السواق.
+                    # v6.82: من شبكة مش مسموحة = رفض + تسجيل الـIP.
+                    if not self._driver_net_ok("/driver"):
+                        self.send_error(403, "network not allowed")
+                        return
                     self._serve_static("driver.html", "text/html; charset=utf-8", max_age=0)
                 elif path == "/zxing.min.js":
                     # v4.9: serve ONLY the vendored ZXing decoder bundle,
@@ -1455,6 +1459,33 @@ def _make_handler(db_path, req_log=None):
                 return
             self._send_json(200, _scan_phone_view())
 
+        def _driver_net_ok(self, path):
+            """v6.82: اتصال السواق من شبكة مش مسموحة بيترفض وبيتسجل.
+
+            القاعدة في الفايروول بتمنع الشبكات التانية أصلاً، لكن لو
+            القاعدة اتوسّعت أو اتشالت، الطبقة دي بتمنع وبتسجّل الـIP عشان
+            يبان على شاشة السواقين بدل ما يفضل صامت.
+            """
+            try:
+                import firewall
+            except Exception:
+                return True
+            try:
+                ip = self._client_ip()
+                if firewall.is_allowed_ip(ip):
+                    return True
+                try:
+                    db = self._db()
+                    try:
+                        firewall.record_refusal(db, ip, path)
+                    finally:
+                        db.close()
+                except Exception:
+                    pass
+                return False
+            except Exception:
+                return True
+
         def _api_delivery_pickup(self):
             """v6.72: POST /api/delivery/pickup {"order_no": str, "code": str}.
 
@@ -1463,6 +1494,10 @@ def _make_handler(db_path, req_log=None):
             عدّاد المحاولات الفاشلة (قفل دقيقة بعد 5 محاولات) وبتتسجل
             في delivery_pickup_log مع الـIP، فأي كود مشترك بيبان.
             """
+            if not self._driver_net_ok("/api/delivery/pickup"):
+                self._send_json(403, {"error": "الشبكة دي مش مسموحة — "
+                                               "اتصل بالصيدلية"})
+                return
             if self._pin_locked():
                 self._send_json(429, {"error": "محاولات كتير غلط — استنى دقيقة"})
                 return
@@ -1482,6 +1517,13 @@ def _make_handler(db_path, req_log=None):
             db = self._db()
             try:
                 import delivery
+                # v6.82: حد للمحاولات على 3 مستويات (الطلبية، الـIP، الكل)
+                # والعدّ من قاعدة البيانات — قبل كده كان عدّاد في الذاكرة
+                # بيتصفّر مع كل إعادة تشغيل، والكود ٤ أرقام يتخمّن.
+                blocked = delivery.pickup_blocked(db, order_no, self._client_ip())
+                if blocked:
+                    self._send_json(429, {"error": blocked})
+                    return
                 driver = delivery.driver_by_code(db, code)
                 order = delivery.order_by_no(db, order_no)
                 if not order:
