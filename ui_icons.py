@@ -55,7 +55,8 @@ EMOJI_ICONS = {
 # أي إيموجي آخر يتشال من نص الزر من غير أيقونة، عشان مايبانش كمربع
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF"
-    "\U00002190-\U000021FF\U00002300-\U000023FF\U00002B00-\U00002BFF"
+    "\U00002190-\U000021FF\U00002300-\U000023FF\U000025A0-\U000025FF"
+    "\U00002B00-\U00002BFF"
     "\uFE0F\u20E3]+"
 )
 
@@ -331,7 +332,8 @@ def decorate_button(btn, color=None):
     key = emoji_key(text)
     cleaned = strip_emoji(text)
     changed = False
-    if cleaned and cleaned != text.strip():
+    if cleaned != text.strip():
+        # زر نصه إيموجي بس: النص يتفضّى والأيقونة هي اللي تتكلم
         btn.setText(cleaned)
         changed = True
     if key and btn.icon().isNull():

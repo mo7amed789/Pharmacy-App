@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.47 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.48 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -425,7 +425,9 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         try:
             row = self.db.conn.execute("SELECT value FROM settings WHERE key='pharmacy_name'").fetchone()
             name = row["value"] if row else "صيدلية المؤسسة"
-            self.lbl_top_pharmacy.setText("|  %s" % name)
+            # v6.48: الاسم كان مطبوع مرتين (براند + ليبل) لو هو الاسم الافتراضي
+            default_name = "صيدلية المؤسسة"
+            self.lbl_top_pharmacy.setText("" if name == default_name else "|  %s" % name)
             self.lbl_top_user.setText("👤 %s (%s)" % (self.username, "مدير" if self.is_admin else "موظف"))
             if getattr(self, "current_shift", None):
                 self.lbl_top_shift.setText("🟢 وردية #%d مفتوحة" % self.current_shift["id"])
