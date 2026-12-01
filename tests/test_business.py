@@ -383,12 +383,10 @@ class TestCertResolution(unittest.TestCase):
         import mobile_server
         base = tempfile.mkdtemp(prefix="pe_cert_")
         try:
-            root_cert = os.path.join(APP, "cert.pem")
-            root_key = os.path.join(APP, "key.pem")
+            # v6.63: cert.pem مش في الريبو — بنولّد زوج مؤقت في certs/
+            if not _make_cert(base):
+                self.skipTest("cert.pem needs openssl — skipped")
             certs_dir = os.path.join(base, "certs")
-            os.makedirs(certs_dir)
-            shutil.copy(root_cert, os.path.join(certs_dir, "cert.pem"))
-            shutil.copy(root_key, os.path.join(certs_dir, "key.pem"))
             # point the module at the scratch base
             old_base, old_dir = mobile_server.BASE, mobile_server.CERT_DIR
             old_cert, old_key = mobile_server.CERT_FILE, mobile_server.KEY_FILE
@@ -413,10 +411,14 @@ class TestCertResolution(unittest.TestCase):
         import mobile_server
         base = tempfile.mkdtemp(prefix="pe_cert_")
         try:
-            shutil.copy(os.path.join(APP, "cert.pem"),
-                        os.path.join(base, "cert.pem"))
-            shutil.copy(os.path.join(APP, "key.pem"),
-                        os.path.join(base, "key.pem"))
+            # v6.63: الملفات مش في الريبو — بنولّدهم، وبعدين ننقلهم للجذر
+            # عشان نختبر مسار الـfallback (الزوج في جذر التطبيق)
+            if not _make_cert(base):
+                self.skipTest("cert.pem needs openssl — skipped")
+            for n in ("cert.pem", "key.pem"):
+                shutil.move(os.path.join(base, "certs", n),
+                            os.path.join(base, n))
+            shutil.rmtree(os.path.join(base, "certs"), ignore_errors=True)
             old_base, old_dir = mobile_server.BASE, mobile_server.CERT_DIR
             old_cert, old_key = mobile_server.CERT_FILE, mobile_server.KEY_FILE
             mobile_server.BASE = base
@@ -456,6 +458,26 @@ class TestCertResolution(unittest.TestCase):
             shutil.rmtree(base, ignore_errors=True)
 
 
+
+def _make_cert(base):
+    """v6.63: cert.pem/key.pem مش موجودين في الريبو (بيتولدوا لكل جهاز)،
+    فنسخهم كان بيخلي الاختبار يفشل في أي نسخة جديدة. بنولّد زوج مؤقت هنا.
+    لو التوليد مش متاح (مفيش openssl)، الاختبار بيتخطى بسبب واضح."""
+    try:
+        sys.path.insert(0, base)
+        import mobile_server as _ms
+        _ms.regenerate_cert(["127.0.0.1"], base)
+    except Exception as e:
+        print("  SKIP cert generation: %s" % e)
+        return False
+    # regenerate_cert writes the new pair into <base>/certs/
+    ok = (os.path.exists(os.path.join(base, "certs", "cert.pem"))
+          and os.path.exists(os.path.join(base, "certs", "key.pem")))
+    if not ok:
+        print("  SKIP cert generation produced no files")
+    return ok
+
+
 class TestPinHeaderOnlyAndPWA(unittest.TestCase):
     """v6.2: PIN travels in X-Mobile-PIN only; PWA shell is served."""
 
@@ -470,8 +492,11 @@ class TestPinHeaderOnlyAndPWA(unittest.TestCase):
         cls.work = tempfile.mkdtemp(prefix="pe_srv_")
         for f in ("database.py", "mobile_server.py", "mobile.html",
                   "zxing.min.js", "manifest.json", "sw.js",
-                  "icon-192.png", "icon-512.png", "cert.pem", "key.pem"):
+                  "icon-192.png", "icon-512.png"):
             shutil.copy(os.path.join(APP, f), os.path.join(cls.work, f))
+        # v6.63: cert.pem/key.pem مش في الريبو — بنولّدهم هنا بدل ما ننسخهم
+        if not _make_cert(cls.work):
+            raise unittest.SkipTest("cert.pem needs openssl — server tests skipped")
         spec = importlib.util.spec_from_file_location(
             "srv_mobile_server",
             os.path.join(cls.work, "mobile_server.py"))
