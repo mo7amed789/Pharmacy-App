@@ -79,6 +79,17 @@ def _verify_password(password, stored):
 
 # ---------- owner activity log + system log helpers ----------
 _AUTO = object()
+
+
+def _is_auto(value):
+    """v6.64: هل القيمة دي «سيبها للكود يحددها» بدل معرّف حقيقي؟
+
+    معرّف الفرع/الوردية لازم يكون رقم أو None. المقارنة بـ`is _AUTO` كانت
+    بتتكسر لو الموديول اتعمله importlib.reload (بيبقى فيه كائن حارس قديم
+    في الـdefault arguments وكائن جديد في الجلوبالز)، وساعتها بيتحاول
+    يكتب الكائن نفسه في قاعدة البيانات فتفشل العملية كلها. المقارنة بالنوع
+    مش بتتأثر بالـreload."""
+    return value is not None and not isinstance(value, int)
 _SENSITIVE_KEY = re.compile(r"(pass(word)?|hash|pin|token|secret|api[-_]?key|apikey|authorization|bearer|"
                             r"service[-_]?role|anon[-_]?key|jwt|cookie|credential|card)", re.I)
 _SECRET_TEXT = [
@@ -1728,7 +1739,7 @@ class DB:
                     role = self.user_role(user) or ""
                 except Exception:
                     role = ""
-            if branch_id is _AUTO:
+            if _is_auto(branch_id):
                 sb = self.scope_branch
                 if sb is not None and sb >= 0:
                     branch_id = sb
@@ -1737,7 +1748,7 @@ class DB:
                         branch_id = self.user_branch_id(user) if user else None
                     except Exception:
                         branch_id = None
-            if shift_id is _AUTO:
+            if _is_auto(shift_id):
                 try:
                     sh = self.open_shift_for(user) if user else None
                     shift_id = sh["id"] if sh else None
