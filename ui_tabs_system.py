@@ -1,21 +1,31 @@
 # -*- coding: utf-8 -*-
 """
-Operations tabs mixin (PySide6-Fluent-Widgets):
-  - Tab 5: Reports, All Invoices, Edit/Void Invoice, Attendance, Branches, Employee Sales
-  - Tab 6: Cash & Shifts (الخزنة والورديات)
-  - Tab 8: AI Inventory Forecasting (التنبؤ الذكي)
+System & Companion tabs mixin (PySide6-Fluent-Widgets):
+  - Tab 9: Mobile Companion, Windows Hotspot, Firewall Diagnostics, Connect-QR, Receipts & Printing
+  - Tab 7: Settings, Theme & Customization, Printer Settings, Users/Security, Backup/Restore/CSV,
+           Cloud Sync (Supabase), GitHub Auto-Updater, Automation, Audit & System Logs, Remote Monitor
 """
-import csv as _csv
-import re
-from datetime import date, timedelta
+from datetime import datetime
+import json as _json
+import os
+import shutil
+import ssl
+import threading
+import urllib.error
+import urllib.request
+import webbrowser
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QDialog,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
     QVBoxLayout,
     QRadioButton,
 )
@@ -23,2123 +33,2122 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CardWidget,
+    CheckBox,
     ComboBox,
+    EditableComboBox,
     LineEdit,
+    PasswordLineEdit,
     PrimaryPushButton,
     PushButton,
     StrongBodyLabel,
     SubtitleLabel,
     TableWidget,
     TextEdit,
+    TitleLabel,
 )
 
-from app_helpers import ar_date, money, safe_float, safe_int, strict_float
-
-def _ltr(text):
-    """Isolate a Latin run (drug name + count) so bidi cannot reorder it.
-
-    Without this the paragraph-level bidi algorithm pushes "(13)" to the far end
-    of the Arabic sentence, so a name looks attached to the next fact.
-    U+2066 (LRI) ... U+2069 (PDI) is the standard embedding.
-    """
-    return "⁦%s⁩" % text
-
-
-def _movers_text(rows, empty="—", limit=3):
-    """One "name (n)" per line for a movers row, each name isolated LTR."""
-    parts = []
-    for r in (rows or [])[:limit]:
-        name = str(r.get("drug_name") or "—").strip() or "—"
-        try:
-            units = int(r.get("units") or 0)
-        except Exception:
-            units = 0
-        parts.append(_ltr("%s (%d)" % (name, units)))
-    return "\n".join(parts) if parts else empty
-
-from database import DB, allowed_units, unit_label, unit_price
-import excel_export
-import report_tools
+from app_helpers import BASE, ar_date, money, qr_url_with_pin
+from database import DB
 import ui_dialogs as messagebox
 import ui_theme
 
 try:
-    import ai_forecast
+    import mobile_server
 except Exception:
-    ai_forecast = None
+    mobile_server = None
+try:
+    import hotspot
+except Exception:
+    hotspot = None
+try:
+    import firewall
+except Exception:
+    firewall = None
+try:
+    import qrgen
+except Exception:
+    qrgen = None
+try:
+    import printer as receipt_printer
+except Exception:
+    receipt_printer = None
 
 
-class OpsTabsMixin:
-    """Reports, Cash/Shifts, and AI Forecasting tabs & dialogs."""
-
-    # v6.33: rows rendered in the AI reorder table. The full list stays in
-    # ai_visible for the order list and the CSV export; 10,000 rendered rows
-    # (~300k widgets) made the whole window slow to restyle and repaint.
-    AI_TABLE_ROWS = 300
+class SystemTabsMixin:
+    """Mobile/Printing and Settings/Logs tabs & dialogs."""
 
     # =========================================================================
-    # Reports (Tab 5)
+    # Mobile Companion & Printing (Tab 9)
     # =========================================================================
-    def build_reports(self, outer=None):
-        container = outer or self._tab_widgets[5]
+    def build_mobile(self, outer=None):
+        container = outer or self._tab_widgets[9]
         outer_lay = QVBoxLayout(container)
         outer_lay.setContentsMargins(0, 0, 0, 0)
-        scroll, _inner, tab = ui_theme.make_scroll_page("repInner")
+        scroll, _inner, tab = ui_theme.make_scroll_page("mobInner")
         outer_lay.addWidget(scroll)
 
-        top_card = CardWidget()
-        top = QHBoxLayout(top_card)
-        top.setContentsMargins(12, 10, 12, 10)
-        top.setSpacing(8)
-        top.addWidget(StrongBodyLabel("التاريخ (سنة-شهر-يوم):"))
-        self.e_rep_date = LineEdit()
-        self.e_rep_date.setText(date.today().isoformat())
-        self.e_rep_date.setFixedWidth(130)
-        top.addWidget(self.e_rep_date)
+        tab.addWidget(TitleLabel("📱 الموبايل والطباعة"))
+        tab.addWidget(CaptionLabel("نفس الواي فاي — شبكة محلية فقط."))
 
-        b_show = PrimaryPushButton("عرض تقرير اليوم")
-        b_show.clicked.connect(self.reports_refresh)
-        b_all = PushButton("📋 كل الفواتير")
-        b_all.clicked.connect(self.show_all_invoices)
-        b_ret = PushButton("إرجاع فاتورة (مرتجع)")
-        b_ret.setStyleSheet(f"color: {self.pal['danger']}; font-weight: bold;")
-        b_ret.clicked.connect(self.return_sale_dialog)
-        top.addWidget(b_show)
-        top.addWidget(b_all)
-        top.addWidget(b_ret)
-        top.addStretch(1)
-        tab.addWidget(top_card)
+        # Windows Hotspot Card
+        hcard = CardWidget()
+        hl = QVBoxLayout(hcard)
+        hl.setContentsMargins(14, 12, 14, 12)
+        hl.setSpacing(6)
+        self.lbl_hotspot_status = StrongBodyLabel("هوت سبوت ويندوز: —")
+        hl.addWidget(self.lbl_hotspot_status)
+        self.lbl_hotspot_info = CaptionLabel("الاسم وكلمة المرور من إعدادات ويندوز.")
+        self.lbl_hotspot_info.setWordWrap(True)
+        hl.addWidget(self.lbl_hotspot_info)
 
-        self.lbl_rep = BodyLabel("")
-        self.lbl_rep.setWordWrap(True)
-        tab.addWidget(self.lbl_rep)
+        hbtns = QHBoxLayout()
+        self.btn_hotspot_start = PrimaryPushButton("📶 تشغيل الهوت سبوت")
+        self.btn_hotspot_start.clicked.connect(self.hotspot_start_async)
+        self.btn_hotspot_stop = PushButton("⏹ إيقاف الهوت سبوت")
+        self.btn_hotspot_stop.clicked.connect(self.hotspot_stop_async)
+        b_hs_set = PushButton("⚙️ إعدادات الهوت سبوت")
+        b_hs_set.clicked.connect(self.hotspot_open_settings)
+        b_hs_ref = PushButton("🔄 تحديث الحالة")
+        b_hs_ref.clicked.connect(self.hotspot_refresh_async)
+        for b in (self.btn_hotspot_start, self.btn_hotspot_stop, b_hs_set, b_hs_ref):
+            hbtns.addWidget(b)
+        hbtns.addStretch(1)
+        hl.addLayout(hbtns)
+        hl.addWidget(CaptionLabel("1) شغّل الهوت سبوت  2) اتصل به من الموبايل  3) افتح الرابط  4) أدخل PIN."))
+        tab.addWidget(hcard)
 
-        cards_grid = QGridLayout()
-        cards_grid.setSpacing(10)
-        self.rep_cards = {}
-        for idx, (_key, _title, _acc) in enumerate([
-            ("total", "مبيعات اليوم", self.pal["accent"]),
-            ("profit", "ربح اليوم", self.pal["success"]),
-            ("count", "عدد الفواتير", self.pal["info"]),
-            ("net", "صافي الربح", self.pal["success"]),
-        ]):
-            card = ui_theme.StatCard(_title, "—", "", _acc)
-            cards_grid.addWidget(card, 0, idx)
-            self.rep_cards[_key] = card
-        tab.addLayout(cards_grid)
+        # Server Status & PIN Card
+        scard = CardWidget()
+        sl = QVBoxLayout(scard)
+        sl.setContentsMargins(14, 12, 14, 12)
+        sl.setSpacing(8)
+        self.lbl_mobile_status = StrongBodyLabel("السيرفر: متوقف")
+        self.lbl_mobile_url = SubtitleLabel("الرابط: — (شغّل السيرفر أولاً)")
+        sl.addWidget(self.lbl_mobile_status)
+        sl.addWidget(self.lbl_mobile_url)
 
-        best_card = CardWidget()
-        bl = QVBoxLayout(best_card)
-        bl.setContentsMargins(12, 12, 12, 12)
-        bl.addWidget(StrongBodyLabel("أكثر الأصناف مبيعاً:"))
-        self.tree_best = TableWidget()
-        ui_theme.configure_table(self.tree_best, ("الدواء", "الكمية المباعة (وحدة)", "الإجمالي"), (320, 160, 180), stretch_cols=(0,), min_height=240)
-        bl.addWidget(self.tree_best)
-        tab.addWidget(best_card, 1)
+        pin_box = CardWidget()
+        pl = QHBoxLayout(pin_box)
+        pl.setContentsMargins(12, 8, 12, 8)
+        pl.addWidget(StrongBodyLabel("رمز الموبايل (PIN):"))
+        self.lbl_mobile_pin = QLabel("—")
+        self.lbl_mobile_pin.setFont(ui_theme.qfont(20, bold=True))
+        self.lbl_mobile_pin.setStyleSheet(f"color: {self.pal['accent']}; background: transparent;")
+        pl.addWidget(self.lbl_mobile_pin)
+        pl.addStretch(1)
+        sl.addWidget(pin_box)
 
-        btns = QHBoxLayout()
-        btns.setSpacing(8)
-        for text, fn in [
-            ("📊 تصدير تقرير اليوم Excel", self.export_daily_xlsx),
-            ("📊 تصدير الأكثر مبيعاً Excel", self.export_best_xlsx),
-            ("📊 تصدير قيمة المخزون Excel", self.export_inventory_xlsx),
-            ("📈 التقارير الإضافية", self.extra_reports_dialog),
-            ("🖨️ طباعة تقرير اليوم", self.print_daily_report),
-            ("🖨️ طباعة المخزون", self.print_inventory),
-            ("📥 تصدير تقرير اليوم CSV", self.export_daily_csv),
-            ("📥 تصدير الأكثر مبيعاً CSV", self.export_best_csv),
-            ("📥 تصدير قيمة المخزون CSV", self.export_inventory_csv),
-            ("عرض قيمة المخزون", self.show_inventory_value),
-        ]:
-            b = PushButton(text)
-            b.clicked.connect(fn)
-            btns.addWidget(b)
-        if self.is_admin:
-            b_emp = PrimaryPushButton("👥 تقرير مبيعات الموظفين")
-            b_emp.clicked.connect(self.employee_sales_dialog)
-            btns.addWidget(b_emp)
-        btns.addStretch(1)
-        tab.addLayout(btns)
+        self.lbl_live_update = CaptionLabel("🟢 متصل — آخر تحديث: —")
+        sl.addWidget(self.lbl_live_update)
 
-        self.reports_refresh()
+        sbtns = QHBoxLayout()
+        self.btn_mobile_start = PrimaryPushButton("تشغيل السيرفر")
+        self.btn_mobile_start.clicked.connect(self.mobile_toggle_server)
+        b_pc = PushButton("🌐 فتح على الكمبيوتر")
+        b_pc.clicked.connect(self.open_mobile_site_on_pc)
+        b_pin = PushButton("🔑 تغيير الرمز")
+        b_pin.clicked.connect(self.regenerate_mobile_pin_ui)
+        b_mref = PushButton("🔄 تحديث")
+        b_mref.clicked.connect(self.mobile_refresh)
+        for b in (self.btn_mobile_start, b_pc, b_pin, b_mref):
+            sbtns.addWidget(b)
+        sbtns.addStretch(1)
+        sl.addLayout(sbtns)
+        sl.addWidget(CaptionLabel("للتجربة على الكمبيوتر فقط (127.0.0.1)."))
+        tab.addWidget(scard)
 
-    def reports_refresh(self):
-        if not hasattr(self, "tree_best"):
-            return
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
-        try:
-            r = self.db.report_daily(day)
-        except ValueError as e:
-            self.lbl_rep.setText("⚠️ %s" % e)
-            return
-        self.lbl_rep.setText(
-            "تقرير يوم %s\nعدد الفواتير: %d | إجمالي المبيعات: %s | نقدي: %s | كارت: %s | محفظة: %s | آجل: %s\n"
-            "الربح (بيع − تكلفة): %s | المصروفات: %s | صافي الربح: %s\n"
-            "مرتجع مشتريات اليوم: %s (%d عملية)"
-            % (
-                r["date"], r["count"], money(r["total"]), money(r["cash"]), money(r["card"]),
-                money(r.get("wallet", 0)), money(r["credit"]), money(r["profit"]),
-                money(r["expenses"]), money(r["net_profit"]),
-                money(r.get("purchase_returns_total", 0)), r.get("purchase_returns_count", 0),
-            )
+        # URLs & HTTPS Card
+        ucard = CardWidget()
+        ul = QVBoxLayout(ucard)
+        ul.setContentsMargins(14, 12, 14, 12)
+        ul.setSpacing(6)
+        ul.addWidget(StrongBodyLabel("🔗 الروابط — جرّب رابط شبكة هاتفك:"))
+        urow = QHBoxLayout()
+        self.txt_mobile_urls = TextEdit()
+        self.txt_mobile_urls.setReadOnly(True)
+        self.txt_mobile_urls.setFont(ui_theme.qfont(11, family="Consolas"))
+        self.txt_mobile_urls.setFixedHeight(85)
+        urow.addWidget(self.txt_mobile_urls, 1)
+        self._url_btns_layout = QVBoxLayout()
+        urow.addLayout(self._url_btns_layout)
+        ul.addLayout(urow)
+
+        ul.addWidget(StrongBodyLabel("🔒 رابط آمن (HTTPS) للمسح بالكاميرا:"))
+        self.lbl_https_url = StrongBodyLabel("الرابط الآمن: — (شغّل السيرفر أولاً)")
+        ul.addWidget(self.lbl_https_url)
+        b_copy_https = PushButton("📋 نسخ الرابط الآمن")
+        b_copy_https.clicked.connect(lambda: self._copy_text(self._https_url()))
+        ul.addWidget(b_copy_https, 0, Qt.AlignLeft)
+        ul.addWidget(CaptionLabel("أول مرة: «متقدم» ثم «المتابعة إلى الموقع»."))
+        tab.addWidget(ucard)
+
+        # Connect-QR Card
+        qcard = CardWidget()
+        ql_top = QVBoxLayout(qcard)
+        ql_top.setContentsMargins(14, 12, 14, 12)
+        ql_top.addWidget(StrongBodyLabel("📷 QR للاتصال السريع"))
+        qrow = QHBoxLayout()
+        qrow.setSpacing(16)
+
+        self.qr_label = QLabel("شغّل السيرفر أولاً\nلعرض رمز QR")
+        self.qr_label.setFixedSize(260, 260)
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        self.qr_label.setStyleSheet(
+            f"background-color: white; color: {self.pal['danger']}; border: 2px solid {self.pal['accent']}; border-radius: 8px; font-weight: bold;"
         )
-        try:
-            self.rep_cards["total"].set_values(
-                money(r["total"]),
-                "نقدي %s • كارت %s • محفظة %s • آجل %s" % (
-                    money(r["cash"]), money(r["card"]), money(r.get("wallet", 0)),
-                    money(r["credit"])))
-            self.rep_cards["profit"].set_values(money(r["profit"]), "المصروفات: %s" % money(r["expenses"]))
-            self.rep_cards["count"].set_values(str(r["count"]), "فواتير مكتملة")
-            self.rep_cards["net"].set_values(money(r["net_profit"]), "بعد خصم المصروفات")
-        except Exception:
-            pass
-        best = self.db.report_best_sellers(day)
-        if not best:
-            ui_theme.set_table_rows(self.tree_best, [("لا توجد مبيعات في هذا اليوم بعد", "—", "—")])
-        else:
-            ui_theme.set_table_rows(self.tree_best, [(b["trade_en"], b["units"], money(b["total"])) for b in best])
+        qrow.addWidget(self.qr_label)
 
-    # ---------- Attendance / Branches / Employee Sales ----------
-    def attendance_dialog(self):
-        win = QDialog(self)
-        win.setWindowTitle("الحضور والانصراف")
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 900, 560)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+        qctl = QVBoxLayout()
+        qctl.addWidget(CaptionLabel("اختر رابط شبكة هاتفك:"))
+        self.cmb_qr_url = ComboBox()
+        self.cmb_qr_url.setMinimumWidth(200)
+        self.cmb_qr_url.currentIndexChanged.connect(lambda _i: self._qr_refresh())
+        qctl.addWidget(self.cmb_qr_url)
 
-        top = QHBoxLayout()
-        lbl = StrongBodyLabel("")
-        top.addWidget(lbl)
-        top.addStretch(1)
+        self.lbl_qr_url = StrongBodyLabel("—")
+        qctl.addWidget(self.lbl_qr_url)
 
-        filt = {}
-        today = date.today().isoformat()
-        tree = TableWidget()
-        ui_theme.configure_table(tree, ("الموظف", "الفرع", "الحضور", "الانصراف", "الساعات", "ملاحظة"), (110, 120, 165, 165, 80, 180), stretch_cols=(5,), min_height=280)
+        qbtns = QHBoxLayout()
+        b_qref = PushButton("🔄 تحديث QR")
+        b_qref.clicked.connect(self._qr_refresh)
+        b_qcopy = PushButton("📋 نسخ")
+        b_qcopy.clicked.connect(lambda: self._copy_text(self.cmb_qr_url.currentText()))
+        qbtns.addWidget(b_qref)
+        qbtns.addWidget(b_qcopy)
+        qbtns.addStretch(1)
+        qctl.addLayout(qbtns)
 
-        def refresh():
-            op = self.db.attendance_open_for(self.username)
-            lbl.setText(("🟢 حاضر منذ %s" % op["check_in"].replace("T", " ")) if op else "⚪ لم يتم تسجيل حضور")
-            d1 = filt["from"].text().strip() if filt else (date.today() - timedelta(days=30)).isoformat()
-            d2 = filt["to"].text().strip() if filt else today
-            try:
-                rows = self.db.attendance_report(
-                    self.username, d1, d2, (filt["user"].text().strip() or None) if filt else None
-                )
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-            ui_theme.set_table_rows(
-                tree,
-                [
-                    (
-                        r["username"], r.get("branch_name") or "—",
-                        r["check_in"].replace("T", " "), r["check_out"].replace("T", " ") or "—",
-                        "—" if r["hours"] is None else r["hours"], r["note"],
-                    )
-                    for r in rows
-                ],
-            )
+        self.lbl_qr_note = CaptionLabel("")
+        self.lbl_qr_note.setWordWrap(True)
+        qctl.addWidget(self.lbl_qr_note)
+        self.lbl_qr_status = StrongBodyLabel("حالة رمز QR: —")
+        qctl.addWidget(self.lbl_qr_status)
+        qctl.addStretch(1)
+        qrow.addLayout(qctl, 1)
+        ql_top.addLayout(qrow)
+        tab.addWidget(qcard)
 
-        def do_in():
-            try:
-                self.db.check_in(self.username)
-            except ValueError as e:
-                messagebox.showerror("الحضور", str(e), parent=win)
-            refresh()
-
-        def do_out():
-            try:
-                self.db.check_out(self.username)
-            except ValueError as e:
-                messagebox.showerror("الحضور", str(e), parent=win)
-            refresh()
-
-        b_in = PrimaryPushButton("✅ تسجيل حضور")
-        b_in.clicked.connect(do_in)
-        b_out = PushButton("🚪 تسجيل انصراف")
-        b_out.clicked.connect(do_out)
-        top.addWidget(b_in)
-        top.addWidget(b_out)
+        # Diagnostics & Firewall Card
+        dcard = CardWidget()
+        dl = QVBoxLayout(dcard)
+        dl.setContentsMargins(14, 12, 14, 12)
+        dl.setSpacing(8)
+        dl.addWidget(StrongBodyLabel("🔍 اختبار الاتصال وجدار الحماية"))
+        db_row = QHBoxLayout()
+        b_diag = PrimaryPushButton("🔍 اختبار الاتصال")
+        b_diag.clicked.connect(self.diag_run_async)
+        b_fw = PushButton("🛡️ إصلاح الاتصال")
+        b_fw.clicked.connect(self.firewall_fix_async)
+        b_dcopy = PushButton("📋 نسخ النتائج")
+        b_dcopy.clicked.connect(self.diag_copy_results)
+        for b in (b_diag, b_fw, b_dcopy):
+            db_row.addWidget(b)
+        db_row.addStretch(1)
+        dl.addLayout(db_row)
 
         if self.is_admin:
-            def add_manual():
-                dlg = QDialog(win)
-                dlg.setWindowTitle("تسجيل وردية لموظف")
-                dlg.setLayoutDirection(Qt.RightToLeft)
-                dlg.setStyleSheet(ui_theme.window_qss())
-                dl = QVBoxLayout(dlg)
-                dl.setContentsMargins(16, 14, 16, 14)
-                dl.setSpacing(8)
-                ents = {}
-                for key, lab, init in (
-                    ("u", "اسم المستخدم", ""), ("a", "الحضور (2026-11-25 09:00)", today + " 09:00"),
-                    ("b", "الانصراف (اختياري)", ""), ("n", "ملاحظة", ""),
+            self.chk_shared_pin = CheckBox("السماح بـ PIN المشترك القديم (بلا اسم موظف). أوقفه بعد تجهيز حسابات الموظفين")
+            self.chk_shared_pin.setChecked(self.db.get_setting("mobile_shared_pin_enabled", "1") == "1")
+
+            def set_shared_mobile():
+                val = self.chk_shared_pin.isChecked()
+                if not val and not messagebox.askyesno(
+                    "دخول الموظفين فقط",
+                    "إيقاف PIN المشترك؟ تأكد من إنشاء حسابات الموظفين أولاً. الهواتف القديمة ستحتاج الدخول باسم مستخدم وكلمة مرور.",
+                    parent=self,
                 ):
-                    dl.addWidget(CaptionLabel(lab))
-                    e = LineEdit()
-                    e.setText(init)
-                    dl.addWidget(e)
-                    ents[key] = e
+                    self.chk_shared_pin.blockSignals(True)
+                    self.chk_shared_pin.setChecked(True)
+                    self.chk_shared_pin.blockSignals(False)
+                    return
+                self.db.set_setting("mobile_shared_pin_enabled", "1" if val else "0")
+                self.db.audit(self.username, "mobile_shared_access", "enabled=%s" % val)
 
-                def save():
-                    try:
-                        self.db.attendance_add_manual(
-                            self.username, ents["u"].text().strip(),
-                            ents["a"].text(), ents["b"].text(), ents["n"].text(),
-                        )
-                    except (ValueError, PermissionError) as e:
-                        messagebox.showerror("خطأ", str(e), parent=dlg)
-                        return
-                    dlg.accept()
-                    refresh()
+            self.chk_shared_pin.stateChanged.connect(lambda _s: set_shared_mobile())
+            dl.addWidget(self.chk_shared_pin)
 
-                b_sv = PrimaryPushButton("حفظ")
-                b_sv.clicked.connect(save)
-                dl.addWidget(b_sv)
-                ui_theme.fit_dialog_widget(dlg, 400, 340)
-                dlg.exec()
+        self.txt_diag = TextEdit()
+        self.txt_diag.setReadOnly(True)
+        self.txt_diag.setPlainText("اضغط «اختبار الاتصال».")
+        self.txt_diag.setFixedHeight(170)
+        dl.addWidget(self.txt_diag)
+        self.diag_text = ""
+        tab.addWidget(dcard)
 
-            b_man = PushButton("➕ تسجيل وردية لموظف")
-            b_man.clicked.connect(add_manual)
-            top.addWidget(b_man)
+        # Request Log Card
+        rcard = CardWidget()
+        rl = QVBoxLayout(rcard)
+        rl.setContentsMargins(14, 12, 14, 12)
+        rl.setSpacing(6)
+        rl.addWidget(StrongBodyLabel("📋 الطلبات الأخيرة — من يطلب ماذا؟"))
+        rbtns = QHBoxLayout()
+        b_rref = PushButton("🔄 تحديث الطلبات")
+        b_rref.clicked.connect(self.refresh_requests_view)
+        b_rclr = PushButton("🗑 مسح السجل")
+        b_rclr.clicked.connect(self.clear_requests_view)
+        rbtns.addWidget(b_rref)
+        rbtns.addWidget(b_rclr)
+        rbtns.addStretch(1)
+        rl.addLayout(rbtns)
 
-        lay.addLayout(top)
+        self.lbl_req_summary = StrongBodyLabel("لا توجد طلبات مسجلة بعد — شغّل السيرفر ثم اضغط «تحديث الطلبات».")
+        self.lbl_req_summary.setWordWrap(True)
+        rl.addWidget(self.lbl_req_summary)
+
+        self.txt_requests = TextEdit()
+        self.txt_requests.setReadOnly(True)
+        self.txt_requests.setFont(ui_theme.qfont(10, family="Consolas"))
+        self.txt_requests.setPlainText("—")
+        self.txt_requests.setFixedHeight(140)
+        rl.addWidget(self.txt_requests)
+        tab.addWidget(rcard)
+
+        # Pending Print Queue Card
+        pcard = CardWidget()
+        pl_q = QVBoxLayout(pcard)
+        pl_q.setContentsMargins(14, 12, 14, 12)
+        pl_q.setSpacing(8)
+        pl_q.addWidget(CaptionLabel("1) شغّل السيرفر  2) افتح الرابط  3) أدخل الرمز  4) احفظ الفاتورة  5) اطبعها هنا."))
+        pl_q.addWidget(StrongBodyLabel("🧾 بانتظار الطباعة:"))
+        self.tree_mobile = TableWidget()
+        ui_theme.configure_table(self.tree_mobile, ("رقم الفاتورة", "التاريخ", "الكاشير", "العميل", "الإجمالي", "الدفع"), (140, 140, 130, 180, 130, 100), stretch_cols=(3,), min_height=220)
+        pl_q.addWidget(self.tree_mobile, 1)
+
+        mbtns = QHBoxLayout()
+        b_show_r = PrimaryPushButton("🧾 عرض الإيصال")
+        b_show_r.clicked.connect(self.mobile_show_receipt)
+        b_prt = PushButton("🖨️ طباعة")
+        b_prt.clicked.connect(self.mobile_print_selected)
+        mbtns.addWidget(b_show_r)
+        mbtns.addWidget(b_prt)
         if self.is_admin:
-            fr = QHBoxLayout()
-            fr.addWidget(BodyLabel("الموظف (فارغ = الكل):"))
-            filt["user"] = LineEdit()
-            filt["user"].setFixedWidth(130)
-            fr.addWidget(filt["user"])
-            for k, lab in (("from", "من"), ("to", "إلى")):
-                fr.addWidget(BodyLabel(lab))
-                filt[k] = LineEdit()
-                filt[k].setText(today)
-                filt[k].setFixedWidth(120)
-                fr.addWidget(filt[k])
-            b_f = PushButton("عرض")
-            b_f.clicked.connect(refresh)
-            fr.addWidget(b_f)
-            fr.addStretch(1)
-            lay.addLayout(fr)
+            b_med = PushButton("✏️ تعديل")
+            b_med.clicked.connect(self.mobile_edit_selected)
+            mbtns.addWidget(b_med)
+        b_mall = PushButton("📋 كل الفواتير")
+        b_mall.clicked.connect(self.mobile_show_all)
+        mbtns.addWidget(b_mall)
+        mbtns.addStretch(1)
+        pl_q.addLayout(mbtns)
+        tab.addWidget(pcard)
 
-        lay.addWidget(tree, 1)
-        refresh()
-        win.exec()
+        self.mobile_rows = []
+        self.mobile_refresh()
 
-    def branches_dialog(self):
-        if not self.is_admin:
-            messagebox.showerror("صلاحيات", "إدارة الفروع للمدير فقط", parent=self)
-            return
-        win = QDialog(self)
-        win.setWindowTitle("الفروع")
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 740, 640)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+    def mobile_pin(self):
+        try:
+            return self.db.ensure_mobile_pin()
+        except Exception:
+            return "------"
 
-        tree = TableWidget()
-        ui_theme.configure_table(tree, ("الفرع", "العنوان", "الحالة"), (200, 280, 120), stretch_cols=(1,), min_height=160)
-        lay.addWidget(tree)
-
-        form = QHBoxLayout()
-        e_name = LineEdit()
-        e_addr = LineEdit()
-        form.addWidget(BodyLabel("اسم الفرع:"))
-        form.addWidget(e_name)
-        form.addWidget(BodyLabel("العنوان:"))
-        form.addWidget(e_addr, 1)
-        b_add = PrimaryPushButton("➕ إضافة فرع")
-        b_tog = PushButton("إيقاف / تفعيل الفرع المحدد")
-        form.addWidget(b_add)
-        form.addWidget(b_tog)
-        lay.addLayout(form)
-
-        lay.addWidget(StrongBodyLabel("تعيين موظف لفرع:"))
-        users_tree = TableWidget()
-        ui_theme.configure_table(users_tree, ("المستخدم", "الاسم", "الدور", "الفرع"), (150, 200, 110, 170), stretch_cols=(1,), min_height=200)
-        lay.addWidget(users_tree, 1)
-
-        arow = QHBoxLayout()
-        cb = ComboBox()
-        cb.setMinimumWidth(220)
-        b_assign = PrimaryPushButton("تعيين")
-        arow.addWidget(cb)
-        arow.addWidget(b_assign)
-        arow.addStretch(1)
-        lay.addLayout(arow)
-
-        state = {"branches": [], "users": []}
-
-        def refresh():
-            state["branches"] = self.db.list_branches()
-            ui_theme.set_table_rows(
-                tree,
-                [(b["name"], b["address"], "نشط" if b["active"] else "موقوف") for b in state["branches"]],
-            )
-            cb.clear()
-            cb.addItems([b["name"] for b in state["branches"] if b["active"]])
-            names = {b["id"]: b["name"] for b in state["branches"]}
-            state["users"] = self.db.list_users(self.username)
-            ui_theme.set_table_rows(
-                users_tree,
-                [(u["username"], u["full_name"], "مدير" if u["role"] == "admin" else "موظف", names.get(u["branch_id"], "—")) for u in state["users"]],
-            )
-
-        def add():
-            try:
-                self.db.add_branch(self.username, e_name.text(), e_addr.text())
-            except (ValueError, PermissionError) as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-            e_name.clear()
-            e_addr.clear()
-            refresh()
-
-        def toggle():
-            idx = ui_theme.selected_row_index(tree)
-            if idx is None or idx >= len(state["branches"]):
-                return
-            b = state["branches"][idx]
-            self.db.set_branch_active(self.username, b["id"], not b["active"])
-            refresh()
-
-        def assign():
-            uidx = ui_theme.selected_row_index(users_tree)
-            bname = cb.currentText()
-            if uidx is None or uidx >= len(state["users"]) or not bname:
-                messagebox.showinfo("الفروع", "اختر مستخدماً وفرعاً", parent=win)
-                return
-            u = state["users"][uidx]
-            b = next(x for x in state["branches"] if x["name"] == bname)
-            self.db.set_user_branch(self.username, u["username"], b["id"])
-            refresh()
-
-        b_add.clicked.connect(add)
-        b_tog.clicked.connect(toggle)
-        b_assign.clicked.connect(assign)
-        refresh()
-        win.exec()
-
-    def employee_sales_dialog(self):
-        if not self.is_admin:
-            return
-        win = QDialog(self)
-        win.setWindowTitle("مبيعات الموظفين، أساس مراجعة البونص")
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 1020, 600)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-
-        controls = QHBoxLayout()
-        fields = []
-        for label in ("من YYYY-MM-DD", "إلى YYYY-MM-DD"):
-            controls.addWidget(BodyLabel(label))
-            ent = LineEdit()
-            ent.setText(date.today().isoformat())
-            ent.setFixedWidth(130)
-            controls.addWidget(ent)
-            fields.append(ent)
-
-        keys = ("employee", "full_name", "completed_count", "completed_sales", "returned_count", "returned_sales", "mobile_sales")
-        headers = ("المستخدم", "الاسم", "عدد المكتمل", "مبيعات مكتملة", "عدد المرتجع", "قيمة المرتجع", "موبايل مكتمل")
-        tree = TableWidget()
-        ui_theme.configure_table(tree, headers, (130, 180, 115, 135, 115, 135, 135), stretch_cols=(1,), min_height=280)
-
-        rows_cache = []
-
-        def refresh():
-            try:
-                data = self.db.report_employee_sales(fields[0].text().strip(), fields[1].text().strip())
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return False
-            rows_cache[:] = [[r[k] for k in keys] for r in data]
-            ui_theme.set_table_rows(
-                tree,
-                [[("%.2f" % val) if k.endswith("sales") else val for k, val in zip(keys, row)] for row in rows_cache],
-            )
-            return True
-
-        def export():
-            if not refresh():
-                return
-            values = [[fields[0].text().strip(), fields[1].text().strip()] + row for row in rows_cache]
-            safe = [[("'" + v) if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r")) else v for v in row] for row in values]
-            self._export_csv("employee_sales.csv", ("date_from", "date_to") + headers, safe)
-
-        b_show = PrimaryPushButton("عرض")
-        b_show.clicked.connect(refresh)
-        b_exp = PushButton("تصدير CSV")
-        b_exp.clicked.connect(export)
-        controls.addWidget(b_show)
-        controls.addWidget(b_exp)
-        controls.addStretch(1)
-        lay.addLayout(controls)
-        lay.addWidget(tree, 1)
-
-        notes = CaptionLabel(
-            "حسب تاريخ الفاتورة الأصلي، كل طرق الدفع والمصادر. المبيعات المكتملة بعد الخصم وتستبعد المرتجع بالكامل.\n"
-            "ليست تحصيلات نقدية. التعديلات والمرتجعات اللاحقة تغيّر النتائج، وليست دفتر صرف بونص ثابتاً.\n"
-            "mobile = دخول مشترك بلا موظف. لا توجد معادلة بونص مفترضة."
-        )
-        notes.setWordWrap(True)
-        lay.addWidget(notes)
-        refresh()
-        win.exec()
-
-    # ---------- All Invoices Window (live-refreshed) ----------
-    def show_all_invoices(self):
-        if getattr(self, "_inv_win", None) is not None and self._inv_win.isVisible():
-            self._inv_win.raise_()
-            self._inv_win.activateWindow()
-            self._inv_refresh()
-            return
-        win = QDialog(self)
-        win.setWindowTitle("📋 كل الفواتير")
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 1120, 640)
-        self._inv_win = win
-        self._inv_rows = []
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-
-        f1 = QHBoxLayout()
-        f1.addWidget(BodyLabel("من:"))
-        self._inv_from = LineEdit()
-        self._inv_from.setText(date.today().isoformat())
-        self._inv_from.setFixedWidth(120)
-        f1.addWidget(self._inv_from)
-        f1.addWidget(BodyLabel("إلى:"))
-        self._inv_to = LineEdit()
-        self._inv_to.setText(date.today().isoformat())
-        self._inv_to.setFixedWidth(120)
-        f1.addWidget(self._inv_to)
-        f1.addWidget(BodyLabel("المصدر:"))
-        self._inv_src = ComboBox()
-        self._inv_src.addItems(["الكل", "كمبيوتر", "موبايل"])
-        f1.addWidget(self._inv_src)
-        f1.addWidget(BodyLabel("الدفع:"))
-        self._inv_pay = ComboBox()
-        self._inv_pay.addItems(["الكل", "نقدي", "كارت", "محفظة", "آجل"])
-        f1.addWidget(self._inv_pay)
-        f1.addStretch(1)
-        lay.addLayout(f1)
-
-        f2 = QHBoxLayout()
-        f2.addWidget(BodyLabel("العميل:"))
-        self._inv_cust = LineEdit()
-        self._inv_cust.setFixedWidth(180)
-        f2.addWidget(self._inv_cust)
-        f2.addWidget(BodyLabel("رقم الفاتورة:"))
-        self._inv_no = LineEdit()
-        self._inv_no.setFixedWidth(150)
-        f2.addWidget(self._inv_no)
-        b_find = PrimaryPushButton("🔎 بحث")
-        b_find.clicked.connect(self._inv_refresh)
-        b_all = PushButton("عرض الكل")
-        b_all.clicked.connect(self._inv_show_all)
-        b_csv = PushButton("📥 تصدير CSV")
-        b_csv.clicked.connect(self._inv_export_csv)
-        f2.addWidget(b_find)
-        f2.addWidget(b_all)
-        f2.addWidget(b_csv)
-        f2.addStretch(1)
-        lay.addLayout(f2)
-
-        self._inv_count = StrongBodyLabel("")
-        lay.addWidget(self._inv_count)
-
-        self._inv_tree = TableWidget()
-        ui_theme.configure_table(
-            self._inv_tree,
-            ("رقم الفاتورة", "التاريخ والوقت", "العميل", "المصدر", "طريقة الدفع", "عدد الأصناف", "الإجمالي", "حالة الطباعة"),
-            (130, 165, 180, 95, 95, 90, 115, 145),
-            stretch_cols=(2,),
-            min_height=320,
-        )
-        self._inv_tree.cellDoubleClicked.connect(lambda _r, _c: self._inv_open_detail())
-        lay.addWidget(self._inv_tree, 1)
-
-        acts = QHBoxLayout()
-        b_det = PushButton("🧾 عرض تفاصيل الفاتورة المحددة")
-        b_det.clicked.connect(self._inv_open_detail)
-        acts.addWidget(b_det)
-        b_edit = PrimaryPushButton("✏️ تعديل الفاتورة المحددة")
-        b_edit.clicked.connect(self._inv_edit_selected)
-        acts.addWidget(b_edit)
-        if self.is_admin:
-            b_del = PushButton("🗑️ حذف الفاتورة المحددة (إرجاع كامل)")
-            b_del.setStyleSheet(f"color: {self.pal['danger']}; font-weight: bold;")
-            b_del.clicked.connect(self._inv_void_selected)
-            acts.addWidget(b_del)
-        acts.addStretch(1)
-        lay.addLayout(acts)
-
-        win.finished.connect(lambda _r=0: setattr(self, "_inv_win", None))
-        self._inv_refresh()
-        win.show()
-
-    def _inv_filters(self):
-        src = {"الكل": None, "كمبيوتر": "pc", "موبايل": "mobile"}.get(self._inv_src.currentText())
-        pay = {"الكل": None, "نقدي": "cash", "كارت": "card", "محفظة": "wallet",
-               "آجل": "credit"}.get(self._inv_pay.currentText())
-        return dict(
-            date_from=self._inv_from.text().strip() or None,
-            date_to=self._inv_to.text().strip() or None,
-            source=src,
-            payment=pay,
-            customer=self._inv_cust.text().strip(),
-            invoice_no=self._inv_no.text().strip(),
-        )
-
-    def _inv_show_all(self):
-        self._inv_from.clear()
-        self._inv_to.clear()
-        self._inv_src.setCurrentIndex(0)
-        self._inv_pay.setCurrentIndex(0)
-        self._inv_cust.clear()
-        self._inv_no.clear()
-        self._inv_refresh()
-
-    def _inv_refresh(self):
-        if getattr(self, "_inv_win", None) is None or not self._inv_win.isVisible():
+    def mobile_refresh(self):
+        if not hasattr(self, "tree_mobile"):
             return
         try:
-            self._inv_rows = self.db.get_all_sales(**self._inv_filters())
-            rows = []
-            for s in self._inv_rows:
-                dt = (s.get("created_at") or s.get("date") or "").replace("T", " ")
-                src = "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️"
-                pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
-                       "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
-                printed = "🖨️ مطبوعة" if s.get("printed_at") else "⏳ بانتظار الطباعة"
-                rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
-            ui_theme.set_table_rows(self._inv_tree, rows)
-            total = sum(s["total"] for s in self._inv_rows)
-            self._inv_count.setText("عدد الفواتير: %d — الإجمالي: %s" % (len(self._inv_rows), money(total)))
+            self.mobile_rows = self.db.pending_phone_invoices()
+            if not self.mobile_rows:
+                ui_theme.set_table_rows(self.tree_mobile, [("لا توجد فواتير بانتظار الطباعة", "—", "—", "—", "—", "—")])
+            else:
+                ui_theme.set_table_rows(
+                    self.tree_mobile,
+                    [
+                        (s["invoice_no"], s["date"], s["cashier"], s.get("customer_name", "") or "عميل نقدي", money(s["total"]), s["payment_method"])
+                        for s in self.mobile_rows
+                    ],
+                )
+            self._mobile_update_labels()
         except Exception:
             pass
 
-    def _inv_export_csv(self):
-        rows = [
-            (
-                s["invoice_no"], (s.get("created_at") or s.get("date") or ""),
-                s.get("customer_name") or "", s.get("source") or "",
-                s.get("payment_method") or "", s.get("item_count", ""),
-                s["total"], "مطبوعة" if s.get("printed_at") else "بانتظار الطباعة",
-            )
-            for s in getattr(self, "_inv_rows", [])
-        ]
-        self._export_csv("all_invoices.csv", ["invoice", "datetime", "customer", "source", "payment", "items", "total", "printed"], rows)
+    def _mobile_update_labels(self):
+        try:
+            running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
+            if running:
+                self.lbl_mobile_status.setText("السيرفر: 🟢 يعمل")
+                self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['success']};")
+                self.lbl_mobile_url.setText("الرابط: %s" % self.mobile_server.url)
+                self.btn_mobile_start.setText("⏹ إيقاف السيرفر")
+            else:
+                self.lbl_mobile_status.setText("السيرفر: 🔴 متوقف")
+                self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['danger']};")
+                self.lbl_mobile_url.setText("الرابط: —")
+                self.btn_mobile_start.setText("تشغيل السيرفر")
+            pin = self.mobile_pin()
+            pin_shown = pin if self.is_admin else "••••••"
+            self.lbl_mobile_pin.setText(pin_shown)
+            if hasattr(self, "lbl_settings_pin"):
+                self.lbl_settings_pin.setText("رمز الموبايل الحالي (PIN): %s" % pin_shown)
+        except Exception:
+            pass
+        self._mobile_update_url_list()
 
-    def _inv_selected(self):
-        idx = ui_theme.selected_row_index(self._inv_tree)
-        if idx is None or idx >= len(self._inv_rows):
+    def _copy_text(self, text):
+        try:
+            QApplication.clipboard().setText(str(text or ""))
+            self.show_banner("تم نسخ: %s" % text, "success")
+        except Exception:
+            pass
+
+    def _mobile_update_url_list(self, force=False):
+        try:
+            if not hasattr(self, "txt_mobile_urls"):
+                return
+            urls = []
+            if mobile_server is not None:
+                try:
+                    urls = mobile_server.mobile_urls(8080)
+                except Exception:
+                    urls = []
+            if not urls:
+                urls = [{"ip": "—", "label": "لا توجد شبكة", "adapter": "", "url": "لا يوجد عنوان شبكة — تأكد من اتصال الكمبيوتر بالواي فاي"}]
+            # v6.35: the 3s live tick recreated every copy button on each pass,
+            # piling up deleted widgets for minutes — that churn is what froze
+            # the window. Rebuild only when the address list actually changed.
+            signature = tuple((u["ip"], u["url"]) for u in urls)
+            if not force and signature == getattr(self, "_url_list_sig", None):
+                return
+            self._url_list_sig = signature
+            self.txt_mobile_urls.setPlainText("\n".join("%s  (%s)" % (u["url"], u["label"]) for u in urls))
+            while self._url_btns_layout.count():
+                item = self._url_btns_layout.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            for u in urls:
+                if u["url"].startswith("http"):
+                    b = PushButton("📋 نسخ %s" % u["ip"])
+                    b.clicked.connect(lambda _c=False, t=u["url"]: self._copy_text(t))
+                    self._url_btns_layout.addWidget(b)
+            self._url_btns_layout.addStretch(1)
+
+            try:
+                hurl = self._https_url()
+                if hurl:
+                    self.lbl_https_url.setText("الرابط الآمن: %s" % hurl)
+                elif getattr(self, "mobile_server", None) is not None and getattr(self.mobile_server, "https_error", ""):
+                    self.lbl_https_url.setText("الرابط الآمن: — (%s)" % self.mobile_server.https_error)
+                else:
+                    self.lbl_https_url.setText("الرابط الآمن: — (شغّل السيرفر أولاً)")
+            except Exception:
+                pass
+            self._qr_refresh()
+        except Exception:
+            pass
+
+    def _https_url(self):
+        try:
+            srv = getattr(self, "mobile_server", None)
+            if srv is not None and getattr(srv, "https_running", False):
+                urls = srv.https_url_list
+                if urls:
+                    return urls[0]["url"]
+        except Exception:
+            pass
+        return ""
+
+    def _qr_url_choices(self):
+        urls = []
+        try:
+            srv = getattr(self, "mobile_server", None)
+            if srv is not None and getattr(srv, "https_running", False):
+                urls += [u["url"] for u in srv.https_url_list if u["url"].startswith("https")]
+            if mobile_server is not None:
+                urls += [u["url"] for u in mobile_server.mobile_urls(8080) if u["url"].startswith("http")]
+        except Exception:
+            pass
+        try:
+            pin = self.db.ensure_mobile_pin() if getattr(self, "mobile_server", None) else ""
+        except Exception:
+            pin = ""
+        seen = set()
+        out = []
+        for url in urls:
+            qr_url = qr_url_with_pin(url, pin)
+            if qr_url and qr_url not in seen:
+                seen.add(qr_url)
+                out.append(qr_url)
+        return out
+
+    def _qr_status(self, running, url=""):
+        try:
+            if not hasattr(self, "lbl_qr_status"):
+                return
+            now = datetime.now().strftime("%H:%M:%S")
+            self.lbl_qr_status.setText(("🟢 QR حي — %s" if running else "🔴 QR متوقف — %s") % now)
+        except Exception:
+            pass
+
+    def _qr_refresh(self, *_args):
+        try:
+            if not hasattr(self, "qr_label"):
+                return
+            running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
+            choices = self._qr_url_choices()
+            cur = self.cmb_qr_url.currentText().strip()
+            existing_items = [self.cmb_qr_url.itemText(i) for i in range(self.cmb_qr_url.count())]
+            if existing_items != choices:
+                self.cmb_qr_url.blockSignals(True)
+                self.cmb_qr_url.clear()
+                self.cmb_qr_url.addItems(choices)
+                if cur in choices:
+                    self.cmb_qr_url.setCurrentText(cur)
+                self.cmb_qr_url.blockSignals(False)
+            url = self.cmb_qr_url.currentText().strip()
+            if not running:
+                self.lbl_qr_url.setText("— السيرفر متوقف —")
+                if getattr(self, "_qr_drawn_running", None) is not False:
+                    self.qr_label.clear()
+                    self.qr_label.setText("شغّل السيرفر أولاً\nلعرض رمز QR")
+                    self._qr_drawn_url = None
+                    self._qr_drawn_running = False
+                self.lbl_qr_note.setText("السيرفر متوقف — شغّله أولاً.")
+                self._qr_status(False)
+                return
+
+            self.lbl_qr_url.setText(url or "— لا يوجد رابط —")
+            if url and url == getattr(self, "_qr_drawn_url", None) and getattr(self, "_qr_drawn_running", None) is True:
+                self._qr_status(True, url)
+                return
+
+            if qrgen is None:
+                raise RuntimeError("ملف qrgen.py غير موجود")
+            if not url or not url.startswith("http"):
+                raise RuntimeError("لا يوجد رابط صالح")
+            qr = qrgen.encode_qr(url)
+            n = qr.size
+            border = 4
+            total = n + 2 * border
+            cell = max(4, min(8, 260 // max(total, 1)))
+            px = total * cell
+            img = QImage(px, px, QImage.Format_RGB32)
+            img.fill(QColor("white"))
+            painter = QPainter(img)
+            black = QColor("black")
+            for y in range(n):
+                for x in range(n):
+                    if qr.modules[y][x]:
+                        painter.fillRect((x + border) * cell, (y + border) * cell, cell, cell, black)
+            painter.end()
+            self.qr_label.setFixedSize(max(220, px), max(220, px))
+            self.qr_label.setPixmap(QPixmap.fromImage(img))
+            self._qr_drawn_url = url
+            self._qr_drawn_running = True
+            if url.startswith("https"):
+                self.lbl_qr_note.setText("امسح الرمز للدخول والمسح بالكاميرا. أول مرة: «متقدم» ثم «المتابعة». الكود يحتوي PIN — لا تشارك صورته.")
+            else:
+                self.lbl_qr_note.setText("HTTPS غير متاح حالياً — الفواتير تعمل، لكن المسح الحي يحتاج الرابط الآمن.")
+            self._qr_status(True, url)
+        except Exception as e:
+            self._qr_drawn_url = None
+            self._qr_drawn_running = None
+            self.qr_label.clear()
+            self.qr_label.setText(self.cmb_qr_url.currentText().strip() or "—")
+            self.lbl_qr_note.setText("تعذّر رسم QR (%s) — انسخ الرابط بالزر." % e)
+            self._qr_status(getattr(self, "mobile_server", None) is not None and self.mobile_server.running)
+
+    def open_mobile_site_on_pc(self):
+        if mobile_server is None:
+            messagebox.showerror("خطأ", "ملف mobile_server.py غير موجود", parent=self)
+            return
+        running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
+        if not running:
+            self.show_banner("جارٍ تشغيل السيرفر…", "info")
+            self.mobile_toggle_server()
+            QTimer.singleShot(1000, self._open_local_site)
+        else:
+            self._open_local_site()
+
+    def _open_local_site(self):
+        url = "http://127.0.0.1:8080/"
+        running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
+        if not running:
+            messagebox.showerror("خطأ", "تعذّر تشغيل السيرفر على 8080 — تأكد أنه لا يعمل سيرفر آخر.", parent=self)
+            return
+        try:
+            webbrowser.open(url)
+            self.show_banner("تم الفتح (%s) — أدخل PIN." % url, "success")
+        except Exception as e:
+            messagebox.showerror("خطأ", "تعذّر فتح المتصفح: %s" % e, parent=self)
+
+    def diag_copy_results(self):
+        if getattr(self, "diag_text", ""):
+            self._copy_text(self.diag_text)
+        else:
+            messagebox.showinfo("تنبيه", "شغّل «اختبار الاتصال» أولاً", parent=self)
+
+    def _diag_http_get(self, url):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "PharmacyDiag/1.0"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                r.read(200)
+            return True, "رد السيرفر (HTTP %d)" % r.status
+        except urllib.error.HTTPError as e:
+            return True, "رد السيرفر (HTTP %d — السيرفر شغال)" % e.code
+        except Exception as e:
+            reason = str(getattr(e, "reason", e))
+            if "timed out" in reason.lower() or "timeout" in reason.lower():
+                return False, "انتهت المهلة (Timeout) — مثل خطأ الهاتف تماماً"
+            return False, "تعذر الوصول: %s" % reason
+
+    def _diag_https_get(self, url):
+        try:
+            ctx = ssl._create_unverified_context()
+            req = urllib.request.Request(url, headers={"User-Agent": "PharmacyDiag/1.0"})
+            with urllib.request.urlopen(req, timeout=3, context=ctx) as r:
+                r.read(200)
+            return True, "رد السيرفر (HTTPS %d)" % r.status
+        except urllib.error.HTTPError as e:
+            return True, "رد السيرفر (HTTPS %d — السيرفر شغال)" % e.code
+        except Exception as e:
+            if "timeout" in str(e).lower():
+                return False, "انتهت المهلة (Timeout)"
+            return False, "تعذر الوصول: %s" % e
+
+    def _diag_run(self):
+        lines = []
+        running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
+        lines.append("✅ السيرفر يعمل" if running else "❌ السيرفر متوقف — شغّله أولاً")
+        ok, detail = self._diag_http_get("http://127.0.0.1:8080/")
+        lines.append(("✅ اختبار من الكمبيوتر نفسه (8080): %s" if ok else "❌ اختبار من الكمبيوتر نفسه (8080): %s") % detail)
+        ok, detail = self._diag_https_get("https://127.0.0.1:8443/")
+        if ok:
+            lines.append("✅ اختبار HTTPS (8443): %s" % detail)
+        else:
+            lines.append("❌ اختبار HTTPS (8443): %s — تأكد من الشهادة." % detail)
+        try:
+            srv = getattr(self, "mobile_server", None)
+            if srv is not None:
+                if getattr(srv, "cert_regenerated", False):
+                    lines.append("✅ الشهادة: تم توليد شهادة جديدة تغطي عناوين الكمبيوتر الحالية.")
+                elif getattr(srv, "cert_covers_current_ip", None) is False:
+                    lines.append("⚠️ الشهادة: لا تغطي عنوان الكمبيوتر الحالي — أعد تشغيل السيرفر.")
+                elif getattr(srv, "cert_covers_current_ip", None) is True:
+                    lines.append("✅ الشهادة: تغطي عنوان الكمبيوتر الحالي.")
+        except Exception:
+            pass
+        urls = []
+        if mobile_server is not None:
+            try:
+                urls = mobile_server.mobile_urls(8080)
+            except Exception:
+                urls = []
+        if not urls:
+            lines.append("❌ لا يوجد عنوان شبكة — فعّل الواي فاي.")
+        for u in urls:
+            ok, detail = self._diag_http_get(u["url"] + "/")
+            lines.append(("✅" if ok else "❌") + " رابط %s (%s): %s" % (u["url"], u["label"], detail))
+        if firewall is None:
+            lines.append("❓ فحص الفايروول: ملف firewall.py غير موجود.")
+        else:
+            try:
+                st = firewall.firewall_status()
+                ports = st.get("ports") or {}
+                if st.get("exists") is True:
+                    lines.append("✅ الفايروول: 8080 و 8443 مفتوحان (خاص + عام).")
+                elif ports:
+                    for port in (8080, 8443):
+                        info = ports.get(port) or {}
+                        priv, pub = info.get("private"), info.get("public")
+                        if priv and pub:
+                            lines.append("✅ الفايروول: البورت %d مفتوح (خاص + عام)." % port)
+                        elif priv and not pub:
+                            lines.append("❌ الفايروول: البورت %d مفتوح للشبكات الخاصة فقط — اضغط «إصلاح الاتصال»." % port)
+                        elif pub and not priv:
+                            lines.append("❌ الفايروول: البورت %d مفتوح للشبكات العامة فقط — اضغط «إصلاح الاتصال»." % port)
+                        else:
+                            lines.append("❌ الفايروول: لا توجد قاعدة للبورت %d — اضغط «إصلاح الاتصال»." % port)
+                else:
+                    lines.append("❓ جدار الحماية: %s" % st.get("message", "تعذر الفحص"))
+                if not st.get("admin"):
+                    lines.append("⚠️ البرنامج لا يعمل كمسؤول.")
+            except Exception as e:
+                lines.append("❓ جدار الحماية: تعذر الفحص (%s)" % e)
+        try:
+            if hotspot is not None:
+                st = hotspot.get_hotspot_status()
+                if st.get("state") == "On":
+                    lines.append("✅ هوت سبوت ويندوز يعمل — الشبكة: %s" % (st.get("ssid") or "؟"))
+                elif st.get("state") == "Off":
+                    lines.append("ℹ️ هوت سبوت ويندوز متوقف.")
+                else:
+                    lines.append("❓ حالة هوت سبوت ويندوز: %s" % (st.get("error") or ""))
+        except Exception as e:
+            lines.append("❓ حالة هوت سبوت ويندوز: تعذر الفحص (%s)" % e)
+        return "\n".join(lines)
+
+    def diag_run_async(self):
+        self.show_banner("جارٍ الاختبار…", "info")
+        threading.Thread(target=lambda: self._ui_post(lambda txt=self._diag_run(): self._diag_show(txt)), daemon=True).start()
+
+    def _diag_show(self, text):
+        self.diag_text = text
+        if hasattr(self, "txt_diag"):
+            self.txt_diag.setPlainText(text)
+        self.show_banner("اكتمل الاختبار.", "info")
+
+    def refresh_requests_view(self):
+        try:
+            srv = getattr(self, "mobile_server", None)
+            if srv is None or not srv.running:
+                self.lbl_req_summary.setText("السيرفر متوقف — شغّله أولاً لعرض الطلبات.")
+                self._set_requests_text("—")
+                return
+            sm = srv.request_summary()
+            total = sm.get("total", 0)
+            by_ip = sm.get("by_ip") or []
+            by_path = sm.get("by_path") or []
+            by_status = sm.get("by_status") or []
+            top_ip = by_ip[0] if by_ip else None
+            summary = "إجمالي الطلبات منذ تشغيل السيرفر: %d" % total
+            if top_ip:
+                summary += " — أكثر IP طلباً: %s (%d طلب)" % (top_ip[0], top_ip[1])
+            self.lbl_req_summary.setText(summary)
+            lines = []
+            if by_ip:
+                lines.append("حسب الجهاز (IP): " + ", ".join("%s: %d" % (ip, n) for ip, n in by_ip))
+            if by_path:
+                lines.append("حسب المسار: " + ", ".join("%s: %d" % (pa, n) for pa, n in by_path[:6]))
+            if by_status:
+                lines.append("حسب النتيجة: " + ", ".join("%s: %d" % (st, n) for st, n in by_status))
+            lines.append("")
+            for r in sm.get("recent") or []:
+                lines.append("%s  %-15s %-4s %-28s %s  %s" % (r.get("t", ""), r.get("ip", ""), r.get("method", ""), r.get("path", "")[:28], r.get("status", ""), r.get("ua", "")))
+            if not (sm.get("recent") or []):
+                lines.append("لا توجد طلبات بعد — افتح صفحة الموبايل وستظهر هنا.")
+            self._set_requests_text("\n".join(lines))
+        except Exception as e:
+            self.lbl_req_summary.setText("تعذّر عرض الطلبات: %s" % e)
+
+    def _set_requests_text(self, text):
+        if hasattr(self, "txt_requests"):
+            self.txt_requests.setPlainText(text)
+
+    def clear_requests_view(self):
+        srv = getattr(self, "mobile_server", None)
+        if srv is not None:
+            srv.clear_request_log()
+        self.refresh_requests_view()
+
+    def firewall_fix_async(self):
+        if firewall is None:
+            messagebox.showerror("خطأ", "ملف firewall.py غير موجود", parent=self)
+            return
+        self.show_banner("جارٍ فتح البورتين…", "info")
+
+        def _work():
+            ok, msg = firewall.add_rule()
+            self._ui_post(lambda: self._firewall_fix_done(ok, msg))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _firewall_fix_done(self, ok, msg):
+        if ok:
+            self.show_banner(msg, "success")
+            messagebox.showinfo("جدار الحماية", msg, parent=self)
+        else:
+            self.show_banner(msg, "error")
+            messagebox.showerror("جدار الحماية", msg, parent=self)
+        self.diag_run_async()
+
+    def mobile_toggle_server(self):
+        if mobile_server is None:
+            messagebox.showerror("خطأ", "ملف mobile_server.py غير موجود", parent=self)
+            return
+        if getattr(self, "mobile_server", None) is not None and self.mobile_server.running:
+            try:
+                self.mobile_server.stop()
+            except Exception:
+                pass
+            self.mobile_server = None
+            self.show_banner("تم إيقاف سيرفر الموبايل", "info")
+        else:
+            srv = mobile_server.MobileServer(db_path=self.db.path, port=8080)
+            if not srv.start():
+                detail = getattr(srv, "start_error", "") or "تعذر تشغيل السيرفر على المنفذ 8080."
+                messagebox.showerror("خطأ", detail, parent=self)
+                return
+            self.mobile_server = srv
+            self.db.audit(self.username, "mobile_server_start", srv.url)
+            if getattr(srv, "https_running", False):
+                self.show_banner("🟢 سيرفر الموبايل يعمل — %s — HTTPS: %s" % (srv.url, srv.https_url), "success")
+            else:
+                self.show_banner("🟢 سيرفر الموبايل يعمل على HTTP فقط (%s)" % (getattr(srv, "https_error", "") or ""), "info")
+        self._mobile_update_labels()
+
+    def regenerate_mobile_pin_ui(self):
+        if not self.is_admin:
+            messagebox.showerror("صلاحيات", "تغيير رمز الموبايل صلاحية المدير فقط", parent=self)
+            return
+        pin = self.db.regenerate_mobile_pin()
+        self.db.audit(self.username, "mobile_pin_regen", "")
+        self._mobile_update_labels()
+        messagebox.showinfo("رمز جديد", "رمز الموبايل الجديد (PIN): %s\nأدخله على الهاتف عند الطلب." % pin, parent=self)
+
+    def _hotspot_available(self):
+        if hotspot is None:
+            messagebox.showerror("خطأ", "ملف hotspot.py غير موجود", parent=self)
+            return False
+        return True
+
+    def _hotspot_done(self, ok, msg, refresh=True):
+        if ok:
+            self.show_banner(msg, "success")
+            try:
+                self.db.audit(self.username, "hotspot_action", msg[:200])
+            except Exception:
+                pass
+        else:
+            self.show_banner(msg, "error")
+            messagebox.showerror("هوت سبوت ويندوز", msg, parent=self)
+        if refresh:
+            self.hotspot_refresh_async()
+            self._mobile_update_labels()
+
+    def _hotspot_run(self, fn, what):
+        if not self._hotspot_available():
+            return
+        self.show_banner("جارٍ %s — انتظر لحظات..." % what, "info")
+        self.btn_hotspot_start.setEnabled(False)
+        self.btn_hotspot_stop.setEnabled(False)
+
+        def _done(ok, msg):
+            self.btn_hotspot_start.setEnabled(True)
+            self.btn_hotspot_stop.setEnabled(True)
+            self._hotspot_done(ok, msg)
+
+        hotspot.run_in_thread(fn, done=lambda ok, msg: self._ui_post(lambda: _done(ok, msg)))
+
+    def hotspot_start_async(self):
+        self._hotspot_run(hotspot.start_hotspot, "تشغيل هوت سبوت ويندوز")
+
+    def hotspot_stop_async(self):
+        self._hotspot_run(hotspot.stop_hotspot, "إيقاف هوت سبوت ويندوز")
+
+    def hotspot_refresh_async(self):
+        if not self._hotspot_available():
+            return
+
+        def _apply(st):
+            state = st.get("state", "Unknown")
+            ssid = (st.get("ssid") or "").strip()
+            pc_name = ""
+            try:
+                pc_name = hotspot.pc_hostname()
+            except Exception:
+                pass
+            if state == "On":
+                self.lbl_hotspot_status.setText("هوت سبوت ويندوز: 🟢 يعمل — الشبكة: %s" % (ssid or "؟"))
+                self.lbl_hotspot_status.setStyleSheet(f"color: {self.pal['success']};")
+            elif state == "Off":
+                self.lbl_hotspot_status.setText("هوت سبوت ويندوز: 🔴 متوقف")
+                self.lbl_hotspot_status.setStyleSheet(f"color: {self.pal['danger']};")
+            else:
+                self.lbl_hotspot_status.setText("هوت سبوت ويندوز: ❓ غير معروف — %s" % (st.get("error", "") or "اضغط «تشغيل»"))
+                self.lbl_hotspot_status.setStyleSheet(f"color: {self.pal['warning']};")
+            if ssid:
+                self.lbl_hotspot_info.setText("الشبكة: %s — كلمة المرور من إعدادات ويندوز." % ssid)
+            elif pc_name:
+                self.lbl_hotspot_info.setText("اسم الكمبيوتر: %s — الاسم وكلمة المرور من إعدادات ويندوز." % pc_name)
+
+        threading.Thread(target=lambda: self._ui_post(lambda st=hotspot.get_hotspot_status(): _apply(st)), daemon=True).start()
+
+    def hotspot_open_settings(self):
+        if not self._hotspot_available():
+            return
+        if hotspot.open_hotspot_settings():
+            self.show_banner("تم فتح إعدادات الهوت سبوت في ويندوز.", "info")
+        else:
+            messagebox.showinfo("الإعدادات", "افتح يدوياً: الإعدادات > الشبكة والإنترنت > نقطة الاتصال المحمولة", parent=self)
+
+    def _selected_mobile_sale(self):
+        idx = ui_theme.selected_row_index(self.tree_mobile)
+        if idx is None or idx >= len(self.mobile_rows):
+            messagebox.showinfo("تنبيه", "اختر فاتورة من القائمة أولاً", parent=self)
             return None
-        return self._inv_rows[idx]
+        return self.mobile_rows[idx]
 
-    def _inv_open_detail(self):
-        s = self._inv_selected()
-        if not s:
-            messagebox.showinfo("تنبيه", "اختر فاتورة من القائمة أولاً (أو اضغط مرتين عليها)", parent=self._inv_win or self)
-            return
-        items = self.db.get_grouped_sale_items(s["id"])
-        win = QDialog(self._inv_win or self)
-        win.setWindowTitle("فاتورة %s" % s["invoice_no"])
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 760, 560)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+    def receipt_lines_for_sale(self, sale):
+        items = self.db.get_grouped_sale_items(sale["id"])
+        _name = self.db.get_setting("pharmacy_name", "صيدلية المؤسسة") or "صيدلية المؤسسة"
+        lines = [_name]
+        _phone = self.db.get_setting("pharmacy_phone", "")
+        if _phone:
+            lines.append("تليفون: %s" % _phone)
+        lines += ["فاتورة: %s" % sale["invoice_no"], "التاريخ: %s" % ar_date(sale["date"]), "-" * 34]
+        _line_disc_total = 0.0
+        for it in items:
+            _ld = float(it.get("line_discount") or 0)
+            _line_disc_total += _ld
+            _txt = "%s x%s @ %s = %s" % (it["trade_en"], it["qty_display"], money(it["unit_price"]), money(it["line_total"]))
+            if _ld:
+                _txt += "  (خصم: %s)" % money(_ld)
+            lines.append(_txt)
+            _dv = (it.get("dosage_value") or "").strip()
+            if _dv:
+                lines.append("   الجرعة: %s" % _dv)
+        lines.append("-" * 34)
+        _inv_disc = self.db.sale_discount_total(sale)
+        _total_disc = _line_disc_total + _inv_disc
+        if _total_disc:
+            lines.append("المجموع قبل الخصم: %s" % money(float(sale["subtotal"] or 0) + _line_disc_total))
+            lines.append("خصم الأصناف: %s" % money(_line_disc_total))
+            _pct = float(sale["discount_pct"] or 0) if "discount_pct" in sale.keys() else 0.0
+            if _pct:
+                lines.append("خصم الفاتورة: %s%% = %s" % (("%g" % _pct),
+                                                          money(round(float(sale["subtotal"] or 0) * _pct / 100.0, 2))))
+            if float(sale["discount"] or 0):
+                lines.append("خصم الفاتورة (مبلغ): %s" % money(sale["discount"]))
+            _extra = float(sale["extra_discount"] or 0) if "extra_discount" in sale.keys() else 0.0
+            if _extra:
+                lines.append("خصم إضافي: %s" % money(_extra))
+            lines.append("إجمالي الخصم: %s" % money(_total_disc))
+        _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                   "credit": "آجل"}.get(sale.get("payment_method"), sale.get("payment_method") or "")
+        lines += ["الإجمالي: %s" % money(sale["total"]),
+                  "الدفع: %s — المدفوع: %s   الباقي: %s" % (
+                      _pay_ar, money(sale["paid"]), money(sale["change_amount"])),
+                  "شكراً لزيارتك"]
+        return lines
 
-        info = (
-            "رقم الفاتورة: %s  |  التاريخ والوقت: %s\nالعميل: %s  |  الكاشير: %s\n"
-            "المصدر: %s  |  طريقة الدفع: %s  |  المدفوع: %s  |  الحالة: %s"
-            % (
-                s["invoice_no"], (s.get("created_at") or s.get("date") or "").replace("T", " "),
-                s.get("customer_name") or "عميل نقدي", s.get("cashier") or "",
-                "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️",
-                {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
-                 "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or ""),
-                money(s.get("paid", s["total"])),
-                "🖨️ مطبوعة %s" % s["printed_at"] if s.get("printed_at") else "⏳ بانتظار الطباعة",
-            )
-        )
-        lbl_i = BodyLabel(info)
-        lbl_i.setWordWrap(True)
-        lay.addWidget(lbl_i)
-
-        tree = TableWidget()
-        ui_theme.configure_table(tree, ("الدواء", "الوحدة", "الكمية", "السعر", "الإجمالي"), (230, 90, 90, 120, 130), stretch_cols=(0,), min_height=220)
-        ui_theme.set_table_rows(
-            tree,
-            [
-                (
-                    "%s %s" % (it.get("trade_en") or "", it.get("trade_ar") or ""),
-                    (it.get("unit_label") or {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it.get("pack_level"), it.get("pack_level") or "")),
-                    it.get("qty_display"), money(it.get("unit_price", 0)), money(it.get("line_total", 0)),
-                )
-                for it in items
-            ],
-        )
-        lay.addWidget(tree, 1)
-
-        lay.addWidget(SubtitleLabel("الإجمالي: %s" % money(s["total"])))
-        if s.get("edited_at"):
-            ed = StrongBodyLabel("✏️ عُدّلت: %s بواسطة %s" % (s["edited_at"], s.get("edited_by") or "—"))
-            ed.setStyleSheet(f"color: {self.pal['warning']};")
-            lay.addWidget(ed)
-
-        btns = QHBoxLayout()
-        if self.is_admin:
-            b_ed = PrimaryPushButton("✏️ تعديل الفاتورة")
-            b_ed.clicked.connect(lambda: self.edit_invoice_dialog(s["id"]))
-            btns.addWidget(b_ed)
-        b_pr = PushButton("🖨️ طباعة الإيصال")
-        b_pr.clicked.connect(lambda: self._open_receipt_window(s))
-        btns.addWidget(b_pr)
-        b_ex = PushButton("📥 تصدير أصناف الفاتورة CSV")
-        b_ex.clicked.connect(
-            lambda: self._export_csv(
-                "invoice_%s_items.csv" % s["invoice_no"],
-                ["drug", "unit", "qty", "price", "total"],
-                [(it.get("trade_en") or "", it.get("pack_level") or "", it.get("qty_display"), it.get("unit_price"), it.get("line_total")) for it in items],
-            )
-        )
-        btns.addWidget(b_ex)
-        if self.is_admin:
-            b_del = PushButton("🗑️ حذف الفاتورة")
-            b_del.setStyleSheet(f"color: {self.pal['danger']}; font-weight: bold;")
-            b_del.clicked.connect(lambda: self._void_sale_row(s, parent=win) and win.accept())
-            btns.addWidget(b_del)
-        btns.addStretch(1)
-        lay.addLayout(btns)
-        win.exec()
-
-    def _inv_edit_selected(self):
-        s = self._inv_selected()
-        if not s:
-            messagebox.showinfo("تنبيه", "اختر فاتورة من القائمة أولاً", parent=self._inv_win or self)
-            return
-        self.edit_invoice_dialog(s["id"])
-
-    def _inv_void_selected(self):
-        s = self._inv_selected()
-        if not s:
-            messagebox.showinfo("تنبيه", "اختر فاتورة من القائمة أولاً", parent=self._inv_win or self)
-            return
-        self._void_sale_row(s, parent=self._inv_win)
-
-    def mobile_edit_selected(self):
+    def mobile_show_receipt(self):
         sale = self._selected_mobile_sale()
         if sale:
-            self.edit_invoice_dialog(sale["id"])
+            self._open_receipt_window(sale)
 
-    def _admin_only_invoice(self):
-        if not self.is_admin:
-            messagebox.showwarning("غير مسموح", "إلغاء أو تعديل الفاتورة للمدير فقط", parent=self)
-            return False
-        return True
+    def _printer_settings(self):
+        defaults = {"type": "windows", "name": "", "width": "80mm", "kick": False, "cp864": 37, "cp1256": 50}
+        if receipt_printer is None:
+            return defaults
+        g = self.db.get_setting
+        try:
+            cp864 = int(g(receipt_printer.SETTING_CP864_PAGE, "37") or 37)
+        except (TypeError, ValueError):
+            cp864 = 37
+        try:
+            cp1256 = int(g(receipt_printer.SETTING_CP1256_PAGE, "50") or 50)
+        except (TypeError, ValueError):
+            cp1256 = 50
+        ptype = g(receipt_printer.SETTING_PRINTER_TYPE, "windows") or "windows"
+        return {
+            "type": ptype if ptype in ("windows", "escpos") else "windows",
+            "name": g(receipt_printer.SETTING_PRINTER_NAME, "") or "",
+            "width": g(receipt_printer.SETTING_PRINTER_WIDTH, "80mm") or "80mm",
+            "kick": (g(receipt_printer.SETTING_PRINTER_KICK, "0") or "0") == "1",
+            "cp864": max(0, min(255, cp864)),
+            "cp1256": max(0, min(255, cp1256)),
+        }
 
-    def edit_invoice_dialog(self, sale_id):
-        if not self._admin_only_invoice():
-            return
-        sale = self.db.get_sale(sale_id)
-        if not sale:
-            messagebox.showerror("خطأ", "الفاتورة غير موجودة", parent=self)
-            return
-        if sale["status"] != "completed":
-            messagebox.showinfo(
-                "لا يمكن التعديل",
-                "لا يمكن تعديل هذه الفاتورة — حالتها: %s.\nالفاتورة المُرجعة لا تُعدَّل." % sale["status"],
-                parent=self,
-            )
-            return
-        items = self.db.get_grouped_sale_items(sale_id)
-        cart = []
-        for it in items:
-            d = self.db.get_drug(it["drug_id"])
-            if d:
-                cart.append({
-                    "drug": d, "pack_level": it["pack_level"] or "box",
-                    "qty_display": float(it["qty_display"] or 0),
-                    "held": False, "orig": True,
-                    "discount": float(it.get("line_discount") or 0),
-                    "disc_mode": "orig",
-                })
-        orig_snapshot = [dict(it) for it in cart]
-        orig_disc = float(sale.get("discount") or 0)
-        orig_paid = float(sale.get("paid") or sale["total"])
-        orig_pay = sale.get("payment_method") or "cash"
-        orig_cust_name = None
-        if sale.get("customer_id"):
-            for _c in self.db.customers(""):
-                if _c["id"] == sale["customer_id"]:
-                    orig_cust_name = _c["name"]
-
-        win = QDialog(self)
-        win.setWindowTitle("✏️ تعديل فاتورة %s" % sale["invoice_no"])
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 920, 680)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-
-        old_total = float(sale["total"])
-        lay.addWidget(StrongBodyLabel("فاتورة: %s — التاريخ: %s — الإجمالي القديم: %s" % (sale["invoice_no"], ar_date(sale["date"]), money(old_total))))
-        if sale.get("printed_at"):
-            lw = CaptionLabel("⚠️ هذه الفاتورة مطبوعة — بعد التعديل ستُطبع من جديد بالمحتوى الجديد.")
-            lw.setStyleSheet(f"color: {self.pal['warning']};")
-            lay.addWidget(lw)
-        if sale.get("edited_at"):
-            le = CaptionLabel("✏️ عُدّلت من قبل: %s بواسطة %s" % (sale["edited_at"], sale.get("edited_by") or "—"))
-            le.setStyleSheet(f"color: {self.pal['warning']};")
-            lay.addWidget(le)
-
-        tree = TableWidget()
-        ui_theme.configure_table(tree, ("الدواء", "الوحدة", "الكمية", "السعر", "الخصم", "الإجمالي"), (260, 80, 85, 115, 100, 125), stretch_cols=(0,), min_height=220)
-        lay.addWidget(tree, 1)
-
-        row_btns = QHBoxLayout()
-        b_plus = PushButton("＋ كمية")
-        b_minus = PushButton("− كمية")
-        b_rem = PushButton("🗑️ حذف الصنف")
-        b_res = PushButton("↩️ استرجاع المحذوف")
-        for b in (b_plus, b_minus, b_rem, b_res):
-            row_btns.addWidget(b)
-        row_btns.addStretch(1)
-        lay.addLayout(row_btns)
-
-        addf = QHBoxLayout()
-        addf.addWidget(BodyLabel("إضافة صنف: باركود / اسم:"))
-        e_add = LineEdit()
-        e_add.setMinimumWidth(200)
-        addf.addWidget(e_add)
-        unit_state = {"unit": "box"}
-        ugrp = QButtonGroup(win)
-        for txt, val in (("علبة", "box"), ("شريط", "strip"), ("حبة", "pill")):
-            rb = QRadioButton(txt)
-            if val == "box":
-                rb.setChecked(True)
-            rb.toggled.connect(lambda c, v=val: unit_state.__setitem__("unit", v) if c else None)
-            ugrp.addButton(rb)
-            addf.addWidget(rb)
-        e_qty = LineEdit()
-        e_qty.setText("1")
-        e_qty.setFixedWidth(70)
-        addf.addWidget(e_qty)
-        b_add_it = PrimaryPushButton("➕ إضافة")
-        addf.addWidget(b_add_it)
-        addf.addStretch(1)
-        lay.addLayout(addf)
-
-        payf = QHBoxLayout()
-        payf.addWidget(BodyLabel("الخصم (ج.م):"))
-        e_disc = LineEdit()
-        e_disc.setText("%.2f" % float(sale.get("discount") or 0))
-        e_disc.setFixedWidth(95)
-        payf.addWidget(e_disc)
-        payf.addWidget(BodyLabel("المدفوع:"))
-        e_paid = LineEdit()
-        e_paid.setText("%.2f" % float(sale.get("paid") or sale["total"]))
-        e_paid.setFixedWidth(105)
-        payf.addWidget(e_paid)
-        payf.addWidget(BodyLabel("الدفع:"))
-        cmb_pay = ComboBox()
-        cmb_pay.addItems(["cash", "card", "wallet", "credit"])
-        cmb_pay.setCurrentText(sale.get("payment_method") or "cash")
-        payf.addWidget(cmb_pay)
-        payf.addWidget(BodyLabel("العميل:"))
-        customers = self.db.customers("")
-        cmb_cust = ComboBox()
-        cmb_cust.addItems(["عميل نقدي"] + [c["name"] for c in customers])
-        if orig_cust_name:
-            cmb_cust.setCurrentText(orig_cust_name)
-        payf.addWidget(cmb_cust)
-        payf.addStretch(1)
-        lay.addLayout(payf)
-
-        lbl_totals = StrongBodyLabel("")
-        lbl_totals.setWordWrap(True)
-        lay.addWidget(lbl_totals)
-
-        p = ui_theme.palette(self.theme_name, self.ui_accent)
-
-        def refresh_tree():
-            trows = []
-            tstyles = []
-            for it in cart:
-                up = unit_price(it["drug"], it["pack_level"])
-                held = bool(it.get("held"))
-                _ld = float(it.get("discount") or 0)
-                trows.append((
-                    ("⏳ محذوف مؤقتاً — %s %s" % (it["drug"]["trade_en"], it["drug"].get("trade_ar") or "")) if held
-                    else "%s %s" % (it["drug"]["trade_en"], it["drug"].get("trade_ar") or ""),
-                    unit_label(it["drug"], it["pack_level"]),
-                    it["qty_display"], money(up), money(_ld), money(up * float(it["qty_display"]) - _ld),
-                ))
-                tstyles.append((p["muted"], p["row_alt"]) if held else None)
-            ui_theme.set_table_rows(tree, trows, tstyles)
-            active = [it for it in cart if not it.get("held")]
-            held_lines = [it for it in cart if it.get("held")]
-            sub = sum(unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"]) - float(it.get("discount") or 0) for it in active)
-            held_sum = sum(unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"]) - float(it.get("discount") or 0) for it in held_lines)
-            disc = safe_float(e_disc.text())
-            total = max(0.0, sub - disc)
-            paid = safe_float(e_paid.text(), total)
-            diff = total - old_total
-            lbl_totals.setText(
-                "الإجمالي المحفوظ: %s — الإجمالي الجديد بعد الاعتماد: %s (المجموع: %s — الخصم: %s)\n"
-                "الفرق عن القديم: %s (%s) — الباقي: %s%s"
-                % (
-                    money(old_total), money(total), money(sub), money(disc), money(diff),
-                    "يُحصَّل من العميل" if diff > 0 else ("يُرد للعميل" if diff < 0 else "لا فرق"),
-                    money(max(0.0, paid - total)) if paid >= total else "—",
-                    (" — مبلغ الأصناف المحذوفة مؤقتاً (غير محسوب حتى الاعتماد): %s" % money(held_sum)) if held_lines else "",
-                )
-            )
-
-        def change_qty(delta):
-            idx = ui_theme.selected_row_index(tree)
-            if idx is None or idx >= len(cart):
-                messagebox.showinfo("تنبيه", "اختر صنفاً من القائمة أولاً", parent=win)
-                return
-            it = cart[idx]
-            if it.get("held"):
-                messagebox.showinfo("تنبيه", "هذا الصنف محذوف مؤقتاً — استرجعه أولاً بزر «↩️ استرجاع المحذوف»", parent=win)
-                return
-            _old_q = float(it["qty_display"])
-            _old_disc = float(it.get("discount") or 0)
-            it["qty_display"] = _old_q + delta
-            if it.get("disc_mode", "auto") == "auto":
-                it["discount"] = self._line_disc_amount(it["drug"], it["pack_level"], it["qty_display"], "auto")
-            elif _old_q > 0:
-                it["discount"] = round(_old_disc * it["qty_display"] / _old_q + 1e-9, 2)
-            if it["qty_display"] <= 0:
-                it["qty_display"] = _old_q
-                it["held_qty"] = _old_q
-                it["held"] = True
-            refresh_tree()
-
-        def remove_line():
-            idx = ui_theme.selected_row_index(tree)
-            if idx is None or idx >= len(cart):
-                messagebox.showinfo("تنبيه", "اختر صنفاً من القائمة أولاً", parent=win)
-                return
-            it = cart[idx]
-            if it.get("held"):
-                messagebox.showinfo("تنبيه", "هذا الصنف محذوف مؤقتاً بالفعل — يبقى معلَّقاً حتى تعتمد التعديلات أو تسترجعه", parent=win)
-                return
-            it["held_qty"] = float(it["qty_display"])
-            it["held"] = True
-            refresh_tree()
-
-        def restore_line():
-            idx = ui_theme.selected_row_index(tree)
-            if idx is None or idx >= len(cart):
-                messagebox.showinfo("تنبيه", "اختر صنفاً محذوفاً مؤقتاً أولاً", parent=win)
-                return
-            it = cart[idx]
-            if not it.get("held"):
-                messagebox.showinfo("تنبيه", "هذا الصنف ليس محذوفاً مؤقتاً", parent=win)
-                return
-            it["held"] = False
-            refresh_tree()
-
-        def add_item():
-            code = e_add.text().strip()
-            if not code:
-                return
-            drug = None
+    def _print_lines(self, lines, filename, is_cash=False, escpos_data=None):
+        if receipt_printer is None:
+            path = os.path.join(BASE, filename)
             try:
-                drug, _pk = self.db.lookup_barcode(code)
-            except Exception:
-                drug = None
-            if not drug:
-                res = self.db.search_drugs(code, limit=1)
-                drug = res[0] if res else None
-            if not drug:
-                messagebox.showerror("خطأ", "الدواء غير موجود — جرّب الباركود أو الاسم", parent=win)
-                return
-            try:
-                q = float(e_qty.text() or "1")
-            except Exception:
-                q = 1
-            if q <= 0:
-                messagebox.showerror("خطأ", "الكمية يجب أن تكون أكبر من صفر", parent=win)
-                return
-            unit = unit_state["unit"]
-            if unit not in allowed_units(drug):
-                messagebox.showerror("خطأ", "هذه الوحدة غير متاحة لهذا الشكل الصيدلاني", parent=win)
-                return
-            for it in cart:
-                if it["drug"]["id"] == drug["id"] and it["pack_level"] == unit:
-                    it["held"] = False
-                    it["qty_display"] = float(it["qty_display"]) + q
-                    if it.get("disc_mode", "auto") == "auto":
-                        it["discount"] = self._line_disc_amount(drug, unit, it["qty_display"], "auto")
-                    break
-            else:
-                cart.append({
-                    "drug": drug, "pack_level": unit, "qty_display": q,
-                    "held": False, "orig": False, "disc_mode": "auto",
-                    "discount": self._line_disc_amount(drug, unit, q, "auto"),
-                })
-            e_add.clear()
-            refresh_tree()
-
-        b_plus.clicked.connect(lambda: change_qty(1))
-        b_minus.clicked.connect(lambda: change_qty(-1))
-        b_rem.clicked.connect(remove_line)
-        b_res.clicked.connect(restore_line)
-        b_add_it.clicked.connect(add_item)
-        e_add.returnPressed.connect(add_item)
-        e_disc.textChanged.connect(lambda _t: refresh_tree())
-        e_paid.textChanged.connect(lambda _t: refresh_tree())
-
-        def do_save():
-            active = [it for it in cart if not it.get("held")]
-            if not active:
-                messagebox.showerror(
-                    "خطأ",
-                    "كل الأصناف محذوفة مؤقتاً — استرجع ما تريده بزر «↩️ استرجاع المحذوف» قبل الاعتماد"
-                    if cart else "الفاتورة فارغة — لا يمكن حفظ فاتورة بلا أصناف",
-                    parent=win,
-                )
-                return
-            cust_id = None
-            cust_name = cmb_cust.currentText() or "عميل نقدي"
-            if cust_name != "عميل نقدي":
-                for c in customers:
-                    if c["name"] == cust_name:
-                        cust_id = c["id"]
-            try:
-                disc = strict_float(e_disc.text(), "الخصم")
-                disc = disc if disc is not None else 0.0
-                paid_v = strict_float(e_paid.text(), "المبلغ المدفوع") if e_paid.text().strip() else None
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-
-            def _nm(it):
-                return "%s %s" % (it["drug"]["trade_en"], it["drug"].get("trade_ar") or "")
-
-            def _amt(it):
-                return unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"]) - float(it.get("discount") or 0)
-
-            held_lines = [it for it in cart if it.get("held")]
-            orig_by_key = {(it["drug"]["id"], it["pack_level"]): it for it in orig_snapshot}
-            summary = []
-            for it in held_lines:
-                summary.append("🗑️ حذف: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
-            for it in active:
-                key = (it["drug"]["id"], it["pack_level"])
-                if key not in orig_by_key:
-                    summary.append("➕ إضافة: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
-                elif float(it["qty_display"]) != float(orig_by_key[key]["qty_display"]):
-                    summary.append("🔢 تغيير كمية: %s — من x%s إلى x%s" % (_nm(it), orig_by_key[key]["qty_display"], it["qty_display"]))
-            if disc != orig_disc:
-                summary.append("💸 الخصم: من %s إلى %s" % (money(orig_disc), money(disc)))
-            if paid_v is not None and abs(float(paid_v) - orig_paid) > 0.005:
-                summary.append("💵 المدفوع: من %s إلى %s" % (money(orig_paid), money(paid_v)))
-            pay_val = cmb_pay.currentText()
-            if pay_val != orig_pay:
-                summary.append("💳 طريقة الدفع: من %s إلى %s" % (orig_pay, pay_val))
-            if cust_name != (orig_cust_name or "عميل نقدي"):
-                summary.append("👤 العميل: من %s إلى %s" % (orig_cust_name or "عميل نقدي", cust_name))
-            if not summary:
-                messagebox.showinfo("لا تغييرات", "لا توجد تغييرات لاعتمادها — الفاتورة كما هي.", parent=win)
-                return
-            _sub = sum(_amt(it) for it in active)
-            _new_total = max(0.0, _sub - disc)
-            _diff = _new_total - old_total
-            confirm_txt = (
-                "اعتماد التعديلات على فاتورة %s؟\n\n%s\n\n"
-                "الإجمالي القديم: %s\nالإجمالي الجديد: %s\nالفرق: %s (%s)\n\n"
-                "بعد الاعتماد فقط يُحذف ما حُذف ويُعاد المخزون — قبل ذلك لم يتغيّر شيء."
-                % (
-                    sale["invoice_no"], "\n".join(summary), money(old_total), money(_new_total), money(_diff),
-                    "يُحصَّل من العميل" if _diff > 0 else ("يُرد للعميل" if _diff < 0 else "لا فرق"),
-                )
-            )
-            if not messagebox.askyesno("✅ اعتماد التعديلات", confirm_txt, parent=win):
-                return
-            try:
-                res = self.db.edit_sale(
-                    sale_id, self.username, active, discount=disc, payment_method=pay_val, customer_id=cust_id, paid=paid_v
-                )
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-            diff = res["difference"]
-            msg = "تم تعديل الفاتورة %s\nالإجمالي القديم: %s\nالإجمالي الجديد: %s\n" % (
-                res["invoice_no"], money(res["old_total"]), money(res["new_total"])
-            )
-            msg += (
-                "الفرق: %s يُحصَّل من العميل" % money(diff) if diff > 0
-                else ("الفرق: %s يُرد للعميل" % money(-diff) if diff < 0 else "لا فرق في الإجمالي")
-            )
-            messagebox.showinfo("تم التعديل", msg, parent=win)
-            win.accept()
-            for fn in (self._inv_refresh, self.mobile_refresh, self.reports_refresh, self.inv_refresh):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+            except Exception as e:
+                return False, "تعذر حفظ الإيصال: %s" % e, path
+            if os.name == "nt":
                 try:
-                    fn()
-                except Exception:
-                    pass
-
-        btns = QHBoxLayout()
-        b_sv = PrimaryPushButton("✅ اعتماد التعديلات")
-        b_sv.clicked.connect(do_save)
-        b_cn = PushButton("إلغاء (بدون اعتماد)")
-        b_cn.clicked.connect(win.reject)
-        btns.addWidget(b_sv)
-        btns.addWidget(b_cn)
-        btns.addStretch(1)
-        lay.addLayout(btns)
-        refresh_tree()
-        win.exec()
-
-    def return_sale_dialog(self):
-        inv = messagebox.askstring("مرتجع", "أدخل رقم الفاتورة (مثال INV-000001):", parent=self)
-        if not inv:
-            return
-        row = self.db.conn.execute("SELECT * FROM sales WHERE invoice_no=?", (inv.strip(),)).fetchone()
-        if not row:
-            messagebox.showerror("خطأ", "الفاتورة غير موجودة", parent=self)
-            return
-        self._void_sale_row(dict(row), parent=self)
-
-    def _void_sale_row(self, s, parent=None):
-        if not s or not self._admin_only_invoice():
-            return False
-        if s.get("status") != "completed":
-            messagebox.showinfo("لا يمكن الحذف", "هذه الفاتورة مُرجعة بالفعل — لا يمكن حذفها مرة أخرى.", parent=parent or self)
-            return False
-        if not messagebox.askyesno(
-            "تأكيد حذف الفاتورة",
-            "حذف الفاتورة %s بمبلغ %s؟\n\n"
-            "كل الكميات ترجع للمخزون، وأي دين آجل على الفاتورة يُلغى، "
-            "وحالتها تصبح «مُرجعة».\nلا يمكن التراجع عن الحذف." % (s["invoice_no"], money(s["total"])),
-            parent=parent or self,
-        ):
-            return False
-        reason = messagebox.askstring("سبب الحذف", "سبب الحذف (اختياري):", parent=parent or self) or ""
+                    os.startfile(path, "print")
+                    return True, "طُبعت بطابعة ويندوز الافتراضية", path
+                except Exception as e:
+                    return False, "لم تُطبع: %s" % e, path
+            return False, "حُفظ في:\n%s" % path, path
         try:
-            self.db.return_sale(
-                s["id"], self.username,
-                return_shift_id=self.current_shift["id"] if self.current_shift else None,
-                reason=reason.strip(),
-            )
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=parent or self)
-            return False
-        messagebox.showinfo("تم", "حُذفت الفاتورة %s (إرجاع كامل) — رجعت الكميات للمخزون." % s["invoice_no"], parent=parent or self)
-        self.reports_refresh()
-        self.inv_refresh()
-        self._inv_refresh()
-        return True
-
-    def _export_csv(self, filename, header, rows):
-        path = messagebox.get_save_filename(parent=self, initialfile=filename, filetypes=[("CSV", "*.csv")])
-        if not path:
-            return
-        with open(path, "w", newline="", encoding="utf-8-sig") as f:
-            w = _csv.writer(f)
-            w.writerow(header)
-            w.writerows(rows)
-        messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
-
-    # ---------- Excel export + print variants (v6.43) ----------
-    _PAY_AR = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل"}
-
-    def _export_xlsx(self, filename, sheets):
-        """Write a real .xlsx (not a renamed CSV) through excel_export."""
-        path = messagebox.get_save_filename(
-            parent=self, initialfile=filename, filetypes=[("Excel", "*.xlsx")])
-        if not path:
-            return
-        if not str(path).lower().endswith(".xlsx"):
-            path = str(path) + ".xlsx"
-        try:
-            excel_export.write_xlsx(path, sheets)
-        except Exception as e:
-            messagebox.showerror("خطأ", "تعذر التصدير إلى Excel: %s" % e, parent=self)
-            return
-        messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
-
-    def _daily_data(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
-        sales = [s for s in self.db.sales_on(day) if s.get("status") == "completed"]
-        rep = self.db.report_daily(day)
-        return day, sales, rep
-
-    def export_daily_xlsx(self):
-        try:
-            day, sales, rep = self._daily_data()
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        inv_rows = [(s["invoice_no"], s["date"], s["cashier"], float(s["total"] or 0),
-                     self._PAY_AR.get(s.get("payment_method"), s.get("payment_method") or ""),
-                     s.get("status") or "")
-                    for s in sales]
-        summary = [("عدد الفواتير", str(rep.get("count") or 0)),
-                   ("إجمالي المبيعات", float(rep.get("total") or 0)),
-                   ("نقدي", float(rep.get("cash") or 0)),
-                   ("كارت", float(rep.get("card") or 0)),
-                   ("محفظة", float(rep.get("wallet") or 0)),
-                   ("آجل", float(rep.get("credit") or 0)),
-                   ("الربح", float(rep.get("profit") or 0))]
-        self._export_xlsx(excel_export.default_name("daily_sales", day), [
-            {"name": "ملخص", "title": "ملخص تقرير اليوم %s" % day,
-             "header": ("البند", "القيمة"), "rows": summary,
-             "widths": (30, 18), "money_cols": (1,)},
-            {"name": "الفواتير", "title": "فواتير %s" % day,
-             "header": ("فاتورة", "التاريخ", "الكاشير", "الإجمالي", "الدفع", "الحالة"),
-             "rows": inv_rows, "widths": (16, 14, 20, 14, 12, 12), "money_cols": (3,)},
-        ])
-
-    def export_best_xlsx(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
-        try:
-            rows = [(b["trade_en"], int(b["units"] or 0), float(b["total"] or 0))
-                    for b in self.db.report_best_sellers(day)]
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self._export_xlsx(excel_export.default_name("best_sellers", day), [
-            {"name": "الأكثر مبيعاً", "title": "الأكثر مبيعاً — %s" % day,
-             "header": ("الدواء", "الكمية المباعة (وحدة)", "الإجمالي"),
-             "rows": rows, "widths": (42, 22, 16), "money_cols": (2,)},
-        ])
-
-    def export_inventory_xlsx(self):
-        rows, tc, ts = self.db.report_inventory_value()
-        data = [(r["trade_en"], int(r["units"] or 0), float(r["cost_value"] or 0),
-                 float(r["sell_value"] or 0)) for r in rows]
-        self._export_xlsx(excel_export.default_name("inventory_value"), [
-            {"name": "قيمة المخزون", "title": "قيمة المخزون",
-             "header": ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع"),
-             "rows": data, "widths": (42, 12, 18, 18), "money_cols": (2, 3)},
-            {"name": "الإجمالي", "title": "الإجمالي",
-             "header": ("البند", "القيمة"),
-             "rows": [("عدد الأصناف", str(len(rows))),
-                      ("الإجمالي بالتكلفة", float(tc or 0)),
-                      ("الإجمالي بسعر البيع", float(ts or 0))],
-             "widths": (30, 18), "money_cols": (1,)},
-        ])
-
-    # ---------- the five extra reports (v6.44) ----------
-    EXTRA_REPORTS = ("مبيعات العملاء", "مبيعات حسب الشركة المصنعة",
-                     "حركة صنف خلال فترة", "هامش الربح لكل صنف", "الفواتير المعلقة")
-
-    def _run_extra_report(self, name, dfrom, dto, drug_id=None):
-        """Return (title, header, rows, totals, subtitle) for one report."""
-        if name == "مبيعات العملاء":
-            data = self.db.report_customer_sales(dfrom, dto)
-            rows = [(r["customer"], r["invoices"], money(r["total"]),
-                     money(r["paid"]), money(r["unpaid"])) for r in data]
-            totals = [("عدد العملاء", len(data)),
-                      ("الإجمالي", money(sum(float(r["total"] or 0) for r in data))),
-                      ("المدفوع", money(sum(float(r["paid"] or 0) for r in data))),
-                      ("المتبقي", money(sum(float(r["unpaid"] or 0) for r in data)))]
-            header = ("العميل", "عدد الفواتير", "الإجمالي", "المدفوع", "المتبقي")
-        elif name == "مبيعات حسب الشركة المصنعة":
-            data = self.db.report_sales_by_manufacturer(dfrom, dto)
-            rows = [(r["company"], r["units"], money(r["total"]), money(r["profit"])) for r in data]
-            totals = [("عدد الشركات", len(data)),
-                      ("الإجمالي", money(sum(float(r["total"] or 0) for r in data))),
-                      ("الربح", money(sum(float(r["profit"] or 0) for r in data)))]
-            header = ("الشركة", "الوحدات", "الإجمالي", "الربح")
-        elif name == "حركة صنف خلال فترة":
-            if not drug_id:
-                raise ValueError("اختر الصنف أولاً")
-            info = self.db.report_item_movement(drug_id, dfrom, dto)
-            labels = {"sale": "بيع", "return": "مرتجع بيع", "purchase": "شراء",
-                      "purchase_return": "مرتجع شراء", "adjust": "تسوية",
-                      "edit_return": "تعديل/إرجاع"}
-            # signed quantities get an explicit sign behind an LRM so an
-            # Arabic (RTL) row cannot render -60 as "60-"
-            rows = [(labels.get(str(m["kind"]), m["kind"]), "\u200e%+d" % int(m["qty"] or 0),
-                     m["times"]) for m in info["movements"]]
-            totals = [("رصيد أول المدة", info["opening"]),
-                      ("صافي الحركة", "\u200e%+d" % int(info["net"] or 0)),
-                      ("رصيد آخر المدة", info["closing"])]
-            header = ("نوع الحركة", "الكمية (وحدة صغرى)", "عدد الحركات")
-            return ("حركة صنف — %s" % info["drug"]["trade_en"], header, rows, totals,
-                    "%s إلى %s" % (dfrom, dto))
-        elif name == "هامش الربح لكل صنف":
-            data = self.db.report_item_margin(dfrom, dto)
-            rows = [(r["trade_en"], r["units"], money(r["revenue"]), money(r["cost"]),
-                     money(r["profit"]), "%s%%" % r["margin_pct"]) for r in data]
-            totals = [("عدد الأصناف", len(data)),
-                      ("الإيراد", money(sum(float(r["revenue"] or 0) for r in data))),
-                      ("التكلفة", money(sum(float(r["cost"] or 0) for r in data))),
-                      ("الربح", money(sum(float(r["profit"] or 0) for r in data)))]
-            header = ("الصنف", "الوحدات", "الإيراد", "التكلفة", "الربح", "الهامش %")
-        else:
-            data, total = self.db.report_pending_invoices()
-            rows = [(r["invoice_no"], r["date"], r.get("customer_name") or "بدون عميل",
-                     money(r["total"])) for r in data]
-            totals = [("عدد الفواتير المعلقة", len(data)), ("إجمالي المعلق", money(total))]
-            header = ("فاتورة", "التاريخ", "العميل", "الإجمالي")
-            return ("الفواتير المعلقة", header, rows, totals, "غير مقفلة")
-        return (name, header, rows, totals, "%s إلى %s" % (dfrom, dto))
-
-    def extra_reports_dialog(self):
-        win = QDialog(self)
-        win.setWindowTitle("📈 التقارير الإضافية")
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 1080, 680)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-
-        top = QHBoxLayout()
-        top.addWidget(StrongBodyLabel("التقرير:"))
-        cb_rep = ComboBox()
-        cb_rep.addItems(list(self.EXTRA_REPORTS))
-        cb_rep.setMinimumWidth(170)
-        top.addWidget(cb_rep)
-        top.addWidget(BodyLabel("من:"))
-        e_from = LineEdit()
-        e_from.setText(date.today().isoformat())
-        e_from.setFixedWidth(104)
-        top.addWidget(e_from)
-        top.addWidget(BodyLabel("إلى:"))
-        e_to = LineEdit()
-        e_to.setText(date.today().isoformat())
-        e_to.setFixedWidth(104)
-        top.addWidget(e_to)
-        cb_drug = ComboBox()
-        cb_drug.setMinimumWidth(170)
-        cb_drug.setVisible(False)
-        top.addWidget(cb_drug)
-        top.addStretch(1)
-        lay.addLayout(top)
-
-        tree = TableWidget()
-        ui_theme.configure_table(tree, ("—",), (400,), stretch_cols=(0,), min_height=380)
-        lay.addWidget(tree, 1)
-        lbl = CaptionLabel("")
-        lbl.setWordWrap(True)
-        lay.addWidget(lbl)
-
-        state = {"data": None}
-
-        def load_drugs():
-            rows = self.db.search_drugs("", limit=400)
-            cb_drug.clear()
-            for d in rows:
-                cb_drug.addItem("%s — %s" % (d["trade_en"], d.get("trade_ar") or ""),
-                                userData=d["id"])
-
-        def run():
-            name = cb_rep.currentText()
-            dfrom = e_from.text().strip() or date.today().isoformat()
-            dto = e_to.text().strip() or date.today().isoformat()
-            drug_id = cb_drug.currentData() if name == "حركة صنف خلال فترة" else None
-            try:
-                title, header, rows, totals, subtitle = self._run_extra_report(
-                    name, dfrom, dto, drug_id)
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-            state["data"] = (title, header, rows, totals, subtitle)
-            # the first column is the name, the rest are numbers: keep the
-            # numbers wide enough that a value never renders as "..."
-            ncols = max(1, len(header))
-            first = 260 if ncols > 1 else 900
-            rest = max(120, int((1000 - first) / max(1, ncols - 1))) if ncols > 1 else 900
-            widths = (first,) + (rest,) * (ncols - 1)
-            ui_theme.configure_table(tree, header, widths,
-                                     stretch_cols=(0,), min_height=380)
-            ui_theme.set_table_rows(tree, rows)
-            # two totals per line: one long line is wider than a small
-            # screen and its left end gets cut (v6.45)
-            pairs = ["%s: %s" % (k, v) for k, v in (totals or [])]
-            lines = [" • ".join(pairs[i:i + 2]) for i in range(0, len(pairs), 2)]
-            lbl.setText("\n".join(lines) or "لا توجد بيانات")
-
-        def on_report(_i=None):
-            is_move = cb_rep.currentText() == "حركة صنف خلال فترة"
-            cb_drug.setVisible(is_move)
-            if is_move and cb_drug.count() == 0:
-                load_drugs()
-            run()
-
-        def export():
-            if not state["data"]:
-                run()
-            if not state["data"]:
-                return
-            title, header, rows, totals, subtitle = state["data"]
-            body = [[c for c in r] for r in rows]
-            if totals:
-                body.append([])
-                body.extend([[k, v] for k, v in totals])
-            self._export_xlsx(excel_export.default_name("report", date.today().isoformat()),
-                              [{"name": title[:31], "title": title, "header": header,
-                                "rows": body, "money_cols": ()}])
-
-        def do_print():
-            if not state["data"]:
-                run()
-            if not state["data"]:
-                return
-            title, header, rows, totals, subtitle = state["data"]
-            self._choose_print_variant(title, header, rows, totals, subtitle)
-
-        def close_pending():
-            data, total = self.db.report_pending_invoices()
-            if not data:
-                messagebox.showinfo("تنبيه", "لا توجد فواتير معلقة", parent=win)
-                return
-            if not messagebox.askyesno(
-                    "إقفال المعلقة",
-                    "إقفال %d فاتورة معلقة بإجمالي %s؟\nلن يتغير أي إجمالي أو مخزون — يتم تعليمها كمقفلة فقط."
-                    % (len(data), money(total)), parent=win):
-                return
-            try:
-                n = self.db.close_pending_invoices([r["id"] for r in data], user=self.actor)
-            except ValueError as e:
-                messagebox.showerror("خطأ", str(e), parent=win)
-                return
-            messagebox.showinfo("تم", "تم إقفال %d فاتورة" % n, parent=win)
-            run()
-
-        cb_rep.currentIndexChanged.connect(on_report)
-        btns = QHBoxLayout()
-        for text, fn in (("🔄 تشغيل", run), ("📊 تصدير Excel", export),
-                         ("🖨️ طباعة", do_print), ("✅ إقفال المعلقة", close_pending)):
-            b = PushButton(text)
-            b.clicked.connect(fn)
-            btns.addWidget(b)
-        btns.addStretch(1)
-        b_close = PushButton("إغلاق")
-        b_close.clicked.connect(win.accept)
-        btns.addWidget(b_close)
-        lay.addLayout(btns)
-
-        run()
-        win.exec()
-
-    def _choose_print_variant(self, title, header, rows, totals=None, subtitle=""):
-        """A4 / مختصر / 80mm — the three variants the pharmacy asked for."""
-        win = QDialog(self)
-        win.setWindowTitle("طباعة — %s" % title)
-        win.setLayoutDirection(Qt.RightToLeft)
-        win.setStyleSheet(ui_theme.window_qss())
-        ui_theme.fit_dialog_widget(win, 460, 240)
-        lay = QVBoxLayout(win)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-        lay.addWidget(StrongBodyLabel("اختر صيغة الطباعة:"))
-        lay.addWidget(CaptionLabel("%s — %s" % (title, len(rows) or 0)))
-
-        def do_a4():
-            ok, msg = report_tools.print_a4(self, title, header, rows, totals, subtitle)
-            win.accept()
-            messagebox.showinfo("الطباعة", msg, parent=self)
-
-        def do_brief():
-            ok, msg = report_tools.print_a4(self, title, header, [], totals, subtitle)
-            win.accept()
-            messagebox.showinfo("الطباعة", msg, parent=self)
-
-        def do_80mm():
-            lines = report_tools.thermal_lines(title, header, rows, totals, subtitle)
-            ok, msg, path = self._print_lines(
-                lines, "report_%s.txt" % re.sub(r"[^0-9A-Za-z]+", "_", title)[:40])
-            win.accept()
-            messagebox.showinfo("الطباعة", msg if ok else "حُفظ في:\n%s\n%s" % (path, msg), parent=self)
-
-        for text, fn in (("🖨️ A4 كامل", do_a4), ("🧾 مختصر (الإجماليات)", do_brief),
-                         ("🧻 80 مم (حراري)", do_80mm)):
-            b = PushButton(text)
-            b.clicked.connect(fn)
-            lay.addWidget(b)
-        b_close = PushButton("إغلاق")
-        b_close.clicked.connect(win.accept)
-        lay.addWidget(b_close, 0, Qt.AlignLeft)
-        win.exec()
-
-    def print_daily_report(self):
-        try:
-            day, sales, rep = self._daily_data()
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        header = ("فاتورة", "الكاشير", "الإجمالي", "الدفع")
-        rows = [(s["invoice_no"], s["cashier"], money(s["total"]),
-                 self._PAY_AR.get(s.get("payment_method"), s.get("payment_method") or ""))
-                for s in sales]
-        totals = [("عدد الفواتير", rep.get("count") or 0),
-                  ("الإجمالي", money(rep.get("total") or 0)),
-                  ("نقدي", money(rep.get("cash") or 0)),
-                  ("كارت", money(rep.get("card") or 0)),
-                  ("محفظة", money(rep.get("wallet") or 0)),
-                  ("آجل", money(rep.get("credit") or 0)),
-                  ("الربح", money(rep.get("profit") or 0))]
-        self._choose_print_variant("تقرير اليوم", header, rows, totals, subtitle=day)
-
-    def print_inventory(self):
-        rows, tc, ts = self.db.report_inventory_value()
-        header = ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع")
-        data = [(r["trade_en"], r["units"], money(r["cost_value"] or 0), money(r["sell_value"] or 0))
-                for r in rows]
-        totals = [("عدد الأصناف", len(rows)), ("الإجمالي بالتكلفة", money(tc)),
-                  ("الإجمالي بسعر البيع", money(ts))]
-        self._choose_print_variant("قيمة المخزون", header, data, totals)
-
-    def export_daily_csv(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
-        try:
-            sales = self.db.sales_on(day)
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        rows = [(s["invoice_no"], s["date"], s["cashier"], s["total"], s["payment_method"], s["status"]) for s in sales if s["status"] == "completed"]
-        self._export_csv("daily_sales_%s.csv" % day, ["invoice", "date", "cashier", "total", "payment", "status"], rows)
-
-    def export_best_csv(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
-        try:
-            rows = [(b["trade_en"], b["units"], b["total"]) for b in self.db.report_best_sellers(day)]
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self._export_csv("best_sellers.csv", ["drug", "units", "total"], rows)
-
-    def export_inventory_csv(self):
-        rows, _tc, _ts = self.db.report_inventory_value()
-        self._export_csv("inventory_value.csv", ["drug", "units", "cost_value", "sell_value"], [(r["trade_en"], r["units"], r["cost_value"], r["sell_value"]) for r in rows])
-
-    def show_inventory_value(self):
-        rows, tc, ts = self.db.report_inventory_value()
-        lines = ["قيمة المخزون الإجمالية:\nبالتكلفة: %s\nبسعر البيع: %s\nعدد الأصناف: %d\n" % (money(tc), money(ts), len(rows))]
-        for r in rows[:60]:
-            lines.append("- %s: %s وحدة — تكلفة %s" % (r["trade_en"], r["units"], money(r["cost_value"] or 0)))
-        messagebox.TextViewerDialog(self, "قيمة المخزون", "\n".join(lines), width=740).exec()
-
-    # =========================================================================
-    # Cash / Shifts (Tab 6)
-    # =========================================================================
-    def build_cash(self, outer=None):
-        container = outer or self._tab_widgets[6]
-        outer_lay = QVBoxLayout(container)
-        outer_lay.setContentsMargins(0, 0, 0, 0)
-        scroll, _inner, tab = ui_theme.make_scroll_page("cashInner")
-        outer_lay.addWidget(scroll)
-
-        shift_card = CardWidget()
-        sc_lay = QVBoxLayout(shift_card)
-        sc_lay.setContentsMargins(14, 12, 14, 12)
-        sc_lay.setSpacing(8)
-        self.lbl_shift = StrongBodyLabel("")
-        self.lbl_shift.setWordWrap(True)
-        sc_lay.addWidget(self.lbl_shift)
-
-        srow = QHBoxLayout()
-        srow.setSpacing(8)
-        b_open = PrimaryPushButton("فتح وردية جديدة")
-        b_open.clicked.connect(self.open_shift_dialog)
-        b_join = PushButton("انضمام للوردية")
-        b_join.clicked.connect(self.join_shift_dialog)
-        b_close = PushButton("إغلاق الوردية الحالية")
-        b_close.clicked.connect(self.close_shift_dialog)
-        b_leave = PushButton("مغادرة الوردية")
-        b_leave.clicked.connect(self.leave_shift_dialog)
-        srow.addWidget(b_open)
-        srow.addWidget(b_join)
-        srow.addWidget(b_close)
-        srow.addWidget(b_leave)
-        srow.addWidget(BodyLabel("رصيد أول المدة:"))
-        self.e_float = LineEdit()
-        self.e_float.setText("0")
-        self.e_float.setFixedWidth(100)
-        srow.addWidget(self.e_float)
-        srow.addStretch(1)
-        sc_lay.addLayout(srow)
-        tab.addWidget(shift_card)
-
-        exp_card = CardWidget()
-        ec_lay = QVBoxLayout(exp_card)
-        ec_lay.setContentsMargins(14, 12, 14, 12)
-        ec_lay.setSpacing(8)
-        ec_lay.addWidget(StrongBodyLabel("إضافة مصروف:"))
-        erow = QHBoxLayout()
-        erow.addWidget(BodyLabel("النوع (إيجار / رواتب / كهرباء / أخرى):"))
-        self.e_exp_kind = LineEdit()
-        self.e_exp_kind.setFixedWidth(160)
-        erow.addWidget(self.e_exp_kind)
-        erow.addWidget(BodyLabel("المبلغ:"))
-        self.e_exp_amt = LineEdit()
-        self.e_exp_amt.setFixedWidth(100)
-        erow.addWidget(self.e_exp_amt)
-        erow.addWidget(BodyLabel("ملاحظات:"))
-        self.e_exp_notes = LineEdit()
-        erow.addWidget(self.e_exp_notes, 1)
-        b_exp = PrimaryPushButton("حفظ المصروف")
-        b_exp.clicked.connect(self.add_expense)
-        erow.addWidget(b_exp)
-        ec_lay.addLayout(erow)
-
-        ec_lay.addWidget(StrongBodyLabel("مصروفات اليوم:"))
-        self.tree_exp = TableWidget()
-        ui_theme.configure_table(self.tree_exp, ("النوع", "المبلغ", "ملاحظات", "المستخدم"), (180, 140, 280, 140), stretch_cols=(2,), min_height=240)
-        ec_lay.addWidget(self.tree_exp, 1)
-        b_ref = PushButton("تحديث")
-        b_ref.clicked.connect(self.cash_refresh)
-        ec_lay.addWidget(b_ref, 0, Qt.AlignLeft)
-        tab.addWidget(exp_card, 1)
-
-        self.cash_refresh()
-
-    def cash_refresh(self):
-        if not hasattr(self, "lbl_shift"):
-            return
-        if self.current_shift:
-            members = "، ".join(m["username"] for m in self.db.shift_members(self.current_shift["id"]))
-            flt = (" — رصيد أول المدة %s" % money(self.current_shift["opening_float"])) if self.is_admin else ""
-            self.lbl_shift.setText("الوردية الحالية: #%d — فتحت %s%s — الموظفون: %s" % (self.current_shift["id"], self.current_shift["opened_at"], flt, members))
-        else:
-            self.lbl_shift.setText("لا توجد وردية مفتوحة — افتح وردية قبل البيع")
-        ui_theme.set_table_rows(
-            self.tree_exp,
-            [(e["kind"], money(e["amount"]), e["notes"], e["user"]) for e in self.db.expenses_on()],
-        )
-        self.update_topbar()
-
-    def open_shift_dialog(self):
-        if self.current_shift:
-            messagebox.showinfo("تنبيه", "توجد وردية مفتوحة بالفعل", parent=self)
-            return
-        try:
-            sid = self.db.open_shift(self.username, safe_float(self.e_float.text()))
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self.current_shift = self.db.open_shift_for(self.username)
-        self.cash_refresh()
-        messagebox.showinfo("تم", "تم فتح الوردية #%d" % sid, parent=self)
-
-    def join_shift_dialog(self):
-        try:
-            sid = self.db.join_shift(self.username)
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self.current_shift = self.db.open_shift_for(self.username)
-        self.cash_refresh()
-        messagebox.showinfo("تم", "انضممت للوردية #%d" % sid, parent=self)
-
-    def leave_shift_dialog(self):
-        if not self.current_shift:
-            messagebox.showinfo("تنبيه", "لا توجد وردية مفتوحة", parent=self)
-            return
-        if not messagebox.askyesno("مغادرة الوردية", "ستغادر الوردية وتسجل انصرافك. الوردية تظل مفتوحة لباقي الزملاء. متأكد؟", parent=self):
-            return
-        try:
-            self.db.leave_shift(self.username)
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self.current_shift = None
-        self.cash_refresh()
-
-    def close_shift_dialog(self):
-        if not self.current_shift:
-            messagebox.showinfo("تنبيه", "لا توجد وردية مفتوحة", parent=self)
-            return
-        if not self.db.can_close_shift(self.current_shift["id"], self.username):
-            messagebox.showwarning("غير مسموح", "إغلاق الوردية للمدير أو للموظف الذي فتحها فقط. يمكنك مغادرتها وتسجيل انصرافك.", parent=self)
-            return
-        try:
-            summ = self.db.shift_summary(self.current_shift["id"])
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        no_shift_txt = ""
-        if summ.get("no_shift_count"):
-            no_shift_txt = "\n⚠️ مبيعات بدون وردية (%s): %d فاتورة بإجمالي %s — ليست محسوبة في هذه الوردية، راجعها قبل الإغلاق." % (
-                summ["no_shift_date"], summ["no_shift_count"], money(summ["no_shift_total"])
-            )
-        counted = messagebox.askfloat(
-            "إغلاق الوردية",
-            "عدّ النقدية في الدرج وأدخل المبلغ.\nالمتوقع والفرق يظهران بعد تأكيد العدّ.%s\n\nأدخل المبلغ الذي عدّدته في الدرج:" % no_shift_txt,
-            parent=self,
-        )
-        if counted is None:
-            return
-        if not messagebox.askyesno("تأكيد العدّ", "المبلغ الذي عدّدته: %s\nبعد التأكيد يُغلق الدرج ويظهر المتوقع والفرق. تأكيد؟" % money(counted), parent=self):
-            return
-        try:
-            summ = self.db.close_shift(self.current_shift["id"], counted, actor=self.username)
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
-            return
-        self.current_shift = None
-        self.cash_refresh()
-        diff = summ["difference"]
-        done_txt = "المتوقع في الدرج: %s\nالذي عدّدته: %s\nالفرق: %s %s" % (
-            money(summ["expected_cash"]), money(summ["counted_cash"]), money(abs(diff)),
-            "(زيادة)" if diff > 0 else ("(عجز)" if diff < 0 else "(مطابق ✅)"),
-        )
-        if summ.get("no_shift_count"):
-            done_txt += "\n\n⚠️ تذكير: توجد %d فاتورة بدون وردية (%s) بإجمالي %s لم تُحسب في هذه الوردية." % (
-                summ["no_shift_count"], summ["no_shift_date"], money(summ["no_shift_total"])
-            )
-        messagebox.showinfo("تم إغلاق الوردية", done_txt, parent=self)
-
-    def add_expense(self):
-        if not self.e_exp_kind.text().strip() or safe_float(self.e_exp_amt.text()) <= 0:
-            messagebox.showerror("خطأ", "أدخل نوع المصروف والمبلغ", parent=self)
-            return
-        self.db.add_expense(
-            self.e_exp_kind.text().strip(), safe_float(self.e_exp_amt.text()),
-            self.e_exp_notes.text().strip(), self.username,
-            shift_id=self.current_shift["id"] if self.current_shift else None,
-        )
-        self.e_exp_amt.clear()
-        self.e_exp_notes.clear()
-        self.cash_refresh()
-        self.reports_refresh()
-
-    # =========================================================================
-    # AI Forecasting (Tab 8)
-    # =========================================================================
-    def build_ai(self, outer=None):
-        container = outer or self._tab_widgets[8]
-        outer_lay = QVBoxLayout(container)
-        outer_lay.setContentsMargins(0, 0, 0, 0)
-        scroll, _inner, tab = ui_theme.make_scroll_page("aiInner")
-        outer_lay.addWidget(scroll)
-
-        self.ai_reorder = []
-        self.ai_expiry = []
-        self.ai_forecasts = {}
-        self.ai_selected_drug = None
-        if ai_forecast is None:
-            err = SubtitleLabel("⚠️ ملف ai_forecast.py غير موجود — انسخ ملفات التحديث v2 كاملة.")
-            err.setStyleSheet(f"color: {self.pal['danger']};")
-            tab.addWidget(err)
-            return
-
-        top_card = CardWidget()
-        top = QHBoxLayout(top_card)
-        top.setContentsMargins(12, 10, 12, 10)
-        top.setSpacing(8)
-        top.addWidget(BodyLabel("أفق التنبؤ (يوم):"))
-        self.e_ai_horizon = LineEdit()
-        self.e_ai_horizon.setText("30")
-        self.e_ai_horizon.setFixedWidth(75)
-        top.addWidget(self.e_ai_horizon)
-        top.addWidget(BodyLabel("مدة التوريد (يوم):"))
-        self.e_ai_lead = LineEdit()
-        self.e_ai_lead.setText("3")
-        self.e_ai_lead.setFixedWidth(75)
-        top.addWidget(self.e_ai_lead)
-
-        b_ref = PrimaryPushButton("🔄 تحديث التنبؤ")
-        b_ref.clicked.connect(self.ai_refresh)
-        b_ord = PushButton("📋 إنشاء قائمة طلب")
-        b_ord.clicked.connect(self.ai_create_order_list)
-        b_exp = PushButton("📥 تصدير قائمة الطلب CSV")
-        b_exp.clicked.connect(self.ai_export_reorder_csv)
-        top.addWidget(b_ref)
-        top.addWidget(b_ord)
-        top.addWidget(b_exp)
-        top.addStretch(1)
-        tab.addWidget(top_card)
-
-        # v6.40: the summary used to be one five-line label where Arabic
-        # sentences and Latin drug names ran together, so the product names
-        # jumped to the wrong end of the line and the counts looked attached to
-        # the neighbouring sentence. Every fact now has its own row: Arabic
-        # label on the right, value on the left, names isolated LTR.
-        self.ai_summary_card = CardWidget()
-        sum_lay = QGridLayout(self.ai_summary_card)
-        sum_lay.setContentsMargins(14, 10, 14, 10)
-        sum_lay.setHorizontalSpacing(16)
-        sum_lay.setVerticalSpacing(6)
-        sum_lay.setColumnStretch(1, 1)
-        self.ai_sum_rows = {}
-        for row, (key, title) in enumerate((
-            ("fast", "الأسرع مبيعاً (30 يوماً)"),
-            ("slow", "الأبطأ — مخزون راكد"),
-            ("lowconf", "تنبؤ منخفض الثقة (أقل من 40%)"),
-        )):
-            k = StrongBodyLabel(title)
-            k.setLayoutDirection(Qt.RightToLeft)
-            k.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignTop)
-            v = BodyLabel("—")
-            v.setWordWrap(True)
-            v.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignTop)
-            sum_lay.addWidget(k, row, 0)
-            sum_lay.addWidget(v, row, 1)
-            self.ai_sum_rows[key] = v
-        tab.addWidget(self.ai_summary_card)
-
-        self.lbl_ai_summary = CaptionLabel("")
-        self.lbl_ai_summary.setWordWrap(True)
-        tab.addWidget(self.lbl_ai_summary)
-
-        self.lbl_ai_note = BodyLabel(
-            "التنبؤ تقديري ويعتمد على مبيعاتك المسجلة فقط — كل ما تبيع أكتر، الدقة تزيد. "
-            "مع تاريخ قليل تظهر ثقة منخفضة، وهذا مقصود: لا نريد أن يطلب البرنامج كميات كبيرة من تخمين ضعيف."
-        )
-        self.lbl_ai_note.setWordWrap(True)
-        tab.addWidget(self.lbl_ai_note)
-
-        ai_grid = QGridLayout()
-        ai_grid.setSpacing(10)
-        self.ai_cards = {}
-        for idx, (_key, _title, _acc) in enumerate([
-            ("critical", "حرجة تحتاج طلب", self.pal["danger"]),
-            ("high", "عالية الأولوية", self.pal["warning"]),
-            ("loss", "خسارة صلاحية متوقعة", self.pal["danger"]),
-        ]):
-            card = ui_theme.StatCard(_title, "—", "", _acc)
-            ai_grid.addWidget(card, 0, idx)
-            self.ai_cards[_key] = card
-        tab.addLayout(ai_grid)
-
-        tab.addWidget(StrongBodyLabel("قائمة إعادة الطلب المقترحة (اضغط على سطر لعرض التفاصيل):"))
-        self.tree_ai = TableWidget()
-        ui_theme.configure_table(
-            self.tree_ai,
-            ("الدواء", "المخزون (علبة)", "مبيعات/يوم (وحدة)", "توقع 30 يوم (وحدة)", "نقطة إعادة الطلب", "الكمية المقترحة (علبة)", "المورد الأرخص", "الأولوية", "الثقة %"),
-            (200, 105, 115, 115, 110, 125, 140, 85, 75),
-            stretch_cols=(0,),
-            min_height=220,
-        )
-        self.tree_ai.itemSelectionChanged.connect(self.ai_show_detail)
-        tab.addWidget(self.tree_ai)
-
-        self.lbl_ai_detail = BodyLabel("اختر دواء من القائمة أعلاه لعرض تفاصيل التنبؤ.")
-        self.lbl_ai_detail.setWordWrap(True)
-        tab.addWidget(self.lbl_ai_detail)
-
-        self.txt_ai_chart = TextEdit()
-        self.txt_ai_chart.setReadOnly(True)
-        self.txt_ai_chart.setFont(ui_theme.qfont(10, family="Consolas"))
-        self.txt_ai_chart.setFixedHeight(140)
-        tab.addWidget(self.txt_ai_chart)
-
-        tab.addWidget(StrongBodyLabel("خطر انتهاء الصلاحية — الخسارة المتوقعة خلال 90 يوم:"))
-        self.tree_ai_exp = TableWidget()
-        ui_theme.configure_table(
-            self.tree_ai_exp,
-            ("الدواء", "التشغيلة", "تاريخ الصلاحية", "الكمية (وحدة)", "المتوقع بيعه", "الخسارة المتوقعة (ج.م)", "الاقتراح"),
-            (180, 110, 115, 105, 105, 130, 260),
-            stretch_cols=(6,),
-            min_height=200,
-        )
-        tab.addWidget(self.tree_ai_exp)
-        self.ai_refresh()
-
-    def ai_refresh(self):
-        """Start the forecast on a worker thread (v6.31).
-
-        The forecast walks the whole catalog, which used to freeze the UI for
-        ~4s the first time this tab was opened and whenever "تحديث" was
-        pressed. It now runs off the UI thread on its own DB connection
-        (init=False) and only the finished numbers are applied here, so tab
-        switching stays instant even while the forecast is being computed.
-        """
-        if ai_forecast is None:
-            return
-        horizon = max(7, min(90, safe_int(self.e_ai_horizon.text(), 30)))
-        lead = max(1, min(14, safe_int(self.e_ai_lead.text(), 3)))
-        self.ai_horizon = horizon
-        self.ai_lead = lead
-        # v6.35: one forecast at a time. Every caller (tab show, dashboard
-        # kick, theme refresh, the button) used to start its own thread and
-        # its own DB connection.
-        if getattr(self, "_ai_thread_running", False):
-            return
-        self._ai_thread_running = True
-        self._ai_seq = getattr(self, "_ai_seq", 0) + 1
-        seq = self._ai_seq
-        try:
-            self.lbl_ai_summary.setText(
-                "⏳ جارٍ حساب التنبؤ… (أفق %d يوم، مدة توريد %d يوم)" % (horizon, lead)
-            )
-            self.ai_cards["critical"].set_values("…")
-            self.ai_cards["high"].set_values("…")
-            self.ai_cards["loss"].set_values("…")
+            receipt_printer.prune_receipts(BASE)
         except Exception:
             pass
-
-        import cloud_sync
-        db_path = self.db.path
-
-        def work():
-            wdb = DB(path=db_path, init=False)
+        try:
+            path = receipt_printer.save_text(BASE, filename, "\n".join(lines))
+        except Exception as e:
+            return False, "تعذر حفظ الإيصال: %s" % e, os.path.join(BASE, filename)
+        ps = self._printer_settings()
+        note = ""
+        if ps["type"] == "escpos":
+            if os.name != "nt":
+                note = "الطباعة المباشرة ESC/POS متاحة على ويندوز فقط — "
+            else:
+                if escpos_data is None:
+                    escpos_data = receipt_printer.build_escpos_receipt(
+                        lines, width_chars=receipt_printer.width_chars_for(ps["width"]),
+                        kick=bool(ps["kick"] and is_cash), cp864_page=ps["cp864"], cp1256_page=ps["cp1256"],
+                    )
+                ok, msg = receipt_printer.send_raw_windows(ps["name"], escpos_data)
+                if ok:
+                    return True, "طُبعت مباشرة على طابعة ESC/POS (%s)" % ps["name"], path
+                note = "تعذّرت الطباعة المباشرة (%s) — " % msg
+        if os.name == "nt":
             try:
-                reorder = ai_forecast.generate_reorder_list(
-                    wdb, horizon_days=horizon, lead_time_days=lead, safety_days=2
-                )
-                # v6.35: the old loop wrote every row into forecast_cache —
-                # up to 10,000 separate commits from this thread. Nothing ever
-                # reads that table, and each commit grabbed the write lock,
-                # so the UI/mobile threads could stall for seconds behind it
-                # (that is what made the window "not responding"). Removed.
+                os.startfile(path, "print")
+                return True, note + "طُبعت بطابعة ويندوز الافتراضية", path
+            except Exception as e:
+                return False, note + "لم تُطبع: %s" % e, path
+        return False, note + "حُفظ في:\n%s" % path, path
+
+    def _pos_receipt_print(self, win, inv, lines, pay):
+        ok, msg, path = self._print_lines(lines, "receipt_%s.txt" % inv.replace("-", "_"), is_cash=(pay == "cash"))
+        if ok:
+            self.show_banner("🖨️ طُبعت الفاتورة %s — %s" % (inv, msg), "success")
+            win.accept()
+        else:
+            messagebox.showinfo("لم تُطبع بعد", "حُفظ في:\n%s\n%s" % (path, msg), parent=win)
+
+    def _open_receipt_window(self, sale):
+        lines = self.receipt_lines_for_sale(sale)
+
+        def do_print(dlg):
+            ok, msg, path = self._print_lines(
+                lines, "receipt_%s.txt" % sale["invoice_no"].replace("-", "_"),
+                is_cash=(sale.get("payment_method") == "cash"),
+            )
+            if not ok:
+                messagebox.showinfo("لم تُطبع بعد", "حُفظ في:\n%s\n%s — وستبقى في «بانتظار الطباعة»." % (path, msg), parent=dlg)
+                return
+            try:
+                self.db.mark_printed(sale["id"])
+                self.db.audit(self.username, "mobile_print", sale["invoice_no"])
+            except Exception:
+                pass
+            self.mobile_refresh()
+            self.show_banner("🖨️ طُبعت الفاتورة %s — %s" % (sale["invoice_no"], msg), "success")
+            dlg.accept()
+
+        messagebox.TextViewerDialog(
+            self, "إيصال %s" % sale["invoice_no"], "\n".join(lines), width=540, height=500, monospace=True,
+            extra_buttons=[("🖨️ طباعة", do_print, True)],
+        ).exec()
+
+    def mobile_print_selected(self):
+        sale = self._selected_mobile_sale()
+        if sale:
+            self._open_receipt_window(sale)
+
+    def mobile_show_all(self):
+        rows = self.db.phone_invoices(limit=50)
+        lines = ["فواتير الهاتف (الأحدث أولاً — %d فاتورة):\n" % len(rows)]
+        for s in rows:
+            done = "🖨️ مطبوعة %s" % s["printed_at"] if s.get("printed_at") else "⏳ بانتظار الطباعة"
+            lines.append("- %s | %s | %s | %s | %s" % (s["invoice_no"], s["date"], money(s["total"]), s["payment_method"], done))
+        if not rows:
+            lines.append("لا توجد فواتير من الهاتف بعد.")
+        messagebox.TextViewerDialog(self, "كل فواتير الهاتف", "\n".join(lines), width=760).exec()
+
+    # =========================================================================
+    # Settings & Logs (Tab 7)
+    # =========================================================================
+    def build_settings(self, outer=None):
+        container = outer or self._tab_widgets[7]
+        outer_lay = QVBoxLayout(container)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        scroll, _inner, f = ui_theme.make_scroll_page("settingsInner")
+        outer_lay.addWidget(scroll)
+        self._settings_layout = f
+
+        f.addWidget(TitleLabel("إعدادات النظام"))
+
+        # Pharmacy Identity
+        c_ph = CardWidget()
+        l_ph = QVBoxLayout(c_ph)
+        l_ph.setContentsMargins(14, 12, 14, 12)
+        l_ph.setSpacing(6)
+        l_ph.addWidget(StrongBodyLabel("🏥 بيانات الصيدلية"))
+        l_ph.addWidget(CaptionLabel("اسم الصيدلية:"))
+        self.e_pharmacy = LineEdit()
+        row = self.db.conn.execute("SELECT value FROM settings WHERE key='pharmacy_name'").fetchone()
+        self.e_pharmacy.setText(row["value"] if row else "صيدلية المؤسسة")
+        l_ph.addWidget(self.e_pharmacy)
+        l_ph.addWidget(CaptionLabel("تليفون الصيدلية:"))
+        self.e_pharmacy_phone = LineEdit()
+        self.e_pharmacy_phone.setText(self.db.get_setting("pharmacy_phone", ""))
+        l_ph.addWidget(self.e_pharmacy_phone)
+        b_ph = PrimaryPushButton("حفظ اسم وتليفون الصيدلية")
+        b_ph.clicked.connect(self.save_pharmacy_name)
+        l_ph.addWidget(b_ph, 0, Qt.AlignLeft)
+        f.addWidget(c_ph)
+
+        # Theme & Customization
+        c_th = CardWidget()
+        l_th = QVBoxLayout(c_th)
+        l_th.setContentsMargins(14, 12, 14, 12)
+        l_th.setSpacing(8)
+        l_th.addWidget(StrongBodyLabel("🎨 المظهر والتخصيص"))
+
+        trow = QHBoxLayout()
+        self._set_theme_val = self.theme_name
+        tgrp = QButtonGroup(self)
+        for val, lbl_txt in (("light", "☀️ فاتح"), ("dark", "🌙 داكن")):
+            rb = QRadioButton(lbl_txt)
+            if val == self.theme_name:
+                rb.setChecked(True)
+            rb.toggled.connect(lambda c, v=val: setattr(self, "_set_theme_val", v) if c else None)
+            tgrp.addButton(rb)
+            trow.addWidget(rb)
+        b_th = PrimaryPushButton("تطبيق المظهر")
+        b_th.clicked.connect(lambda: self.apply_theme_now(self._set_theme_val))
+        trow.addWidget(b_th)
+        trow.addStretch(1)
+        l_th.addLayout(trow)
+
+        crow = QHBoxLayout()
+        crow.addWidget(BodyLabel("لون التمييز:"))
+        self.cb_accent = ComboBox()
+        # v6.48: القيم كانت إنجليزي (teal/normal) في شاشة عربية
+        for _key in ui_theme.ACCENTS:
+            self.cb_accent.addItem(ui_theme.ACCENTS[_key].get("label", _key), userData=_key)
+        _cur = getattr(self, "ui_accent", "teal")
+        self.cb_accent.setCurrentIndex(max(0, list(ui_theme.ACCENTS).index(_cur)
+                                           if _cur in ui_theme.ACCENTS else 0))
+        crow.addWidget(self.cb_accent)
+        crow.addWidget(BodyLabel("حجم الخط:"))
+        self.cb_fontsize = ComboBox()
+        for _val, _lbl in (("normal", "عادي"), ("large", "كبير"), ("xlarge", "أكبر")):
+            self.cb_fontsize.addItem(_lbl, userData=_val)
+        _fs = getattr(self, "ui_font_size", "normal")
+        _order = ["normal", "large", "xlarge"]
+        self.cb_fontsize.setCurrentIndex(_order.index(_fs) if _fs in _order else 0)
+        crow.addWidget(self.cb_fontsize)
+        crow.addStretch(1)
+        l_th.addLayout(crow)
+
+        l_th.addWidget(CaptionLabel("بطاقات لوحة التحكم الظاهرة:"))
+        self.dash_card_vars = {}
+        _vis = self._dash_visible_cards()
+        drow = QHBoxLayout()
+        for _k, _lbl in [
+            ("sales", "مبيعات اليوم"), ("profit", "صافي ربح اليوم"), ("cash", "نقدي اليوم"),
+            ("invoices", "فواتير اليوم"), ("low", "أصناف ناقصة"), ("expiry", "قريبة الانتهاء"),
+            ("critical", "طلبات حرجة"), ("inv_value", "قيمة المخزون"),
+        ]:
+            chk = CheckBox(_lbl)
+            chk.setChecked(_k in _vis)
+            self.dash_card_vars[_k] = chk
+            drow.addWidget(chk)
+        drow.addStretch(1)
+        l_th.addLayout(drow)
+
+        self.chk_alerts_top = CheckBox("التنبيهات في أعلى لوحة التحكم (قبل الأكثر مبيعاً)")
+        self.chk_alerts_top.setChecked(getattr(self, "ui_alerts_top", True))
+        l_th.addWidget(self.chk_alerts_top)
+
+        b_cust = PrimaryPushButton("✅ تطبيق التخصيص")
+        b_cust.clicked.connect(
+            lambda: self.apply_customization(
+                self.cb_accent.currentData() or "teal",
+                self.cb_fontsize.currentData() or "normal",
+                [k for k, v in self.dash_card_vars.items() if v.isChecked()],
+                self.chk_alerts_top.isChecked(),
+            )
+        )
+        l_th.addWidget(b_cust, 0, Qt.AlignLeft)
+        f.addWidget(c_th)
+
+        # Mobile PIN Card
+        c_pin = CardWidget()
+        l_pin = QVBoxLayout(c_pin)
+        l_pin.setContentsMargins(14, 12, 14, 12)
+        l_pin.addWidget(StrongBodyLabel("📱 الموبايل"))
+        self.lbl_settings_pin = BodyLabel("رمز الموبايل الحالي (PIN): %s" % self.mobile_pin())
+        l_pin.addWidget(self.lbl_settings_pin)
+        b_pin = PushButton("🔑 تغيير رمز الموبايل")
+        b_pin.clicked.connect(self.regenerate_mobile_pin_ui)
+        l_pin.addWidget(b_pin, 0, Qt.AlignLeft)
+        f.addWidget(c_pin)
+
+        # Printer Card
+        c_pr = CardWidget()
+        l_pr = QVBoxLayout(c_pr)
+        l_pr.setContentsMargins(14, 12, 14, 12)
+        l_pr.setSpacing(6)
+        l_pr.addWidget(StrongBodyLabel("🖨️ الطباعة"))
+        _ps = self._printer_settings()
+        self._pr_type = _ps["type"]
+        pr_row = QHBoxLayout()
+        pgrp = QButtonGroup(self)
+        for val, txt in (("windows", "طابعة ويندوز الافتراضية"), ("escpos", "طابعة حرارية ESC/POS مباشرة (خام)")):
+            rb = QRadioButton(txt)
+            if val == _ps["type"]:
+                rb.setChecked(True)
+            rb.toggled.connect(lambda c, v=val: setattr(self, "_pr_type", v) if c else None)
+            pgrp.addButton(rb)
+            pr_row.addWidget(rb)
+        pr_row.addStretch(1)
+        l_pr.addLayout(pr_row)
+
+        l_pr.addWidget(CaptionLabel("اسم طابعة ESC/POS (أو منفذ مثل COM1):"))
+        _names = receipt_printer.list_windows_printers() if receipt_printer is not None else []
+        self.cb_printer_name = EditableComboBox()
+        self.cb_printer_name.addItems(_names)
+        self.cb_printer_name.setText(_ps["name"])
+        l_pr.addWidget(self.cb_printer_name)
+
+        prow2 = QHBoxLayout()
+        prow2.addWidget(BodyLabel("عرض الورق:"))
+        self.cb_printer_width = ComboBox()
+        self.cb_printer_width.addItems(["80mm", "58mm"])
+        self.cb_printer_width.setCurrentText(_ps["width"])
+        prow2.addWidget(self.cb_printer_width)
+        prow2.addWidget(BodyLabel("CP864:"))
+        self.e_cp864 = LineEdit()
+        self.e_cp864.setText(str(_ps["cp864"]))
+        self.e_cp864.setFixedWidth(70)
+        prow2.addWidget(self.e_cp864)
+        prow2.addWidget(BodyLabel("Windows-1256:"))
+        self.e_cp1256 = LineEdit()
+        self.e_cp1256.setText(str(_ps["cp1256"]))
+        self.e_cp1256.setFixedWidth(70)
+        prow2.addWidget(self.e_cp1256)
+        prow2.addStretch(1)
+        l_pr.addLayout(prow2)
+
+        self.chk_printer_kick = CheckBox("فتح درج النقود عند البيع النقدي (ESC/POS فقط)")
+        self.chk_printer_kick.setChecked(_ps["kick"])
+        l_pr.addWidget(self.chk_printer_kick)
+        b_pr_save = PrimaryPushButton("💾 حفظ إعدادات الطباعة")
+        b_pr_save.clicked.connect(self.save_printer_settings)
+        l_pr.addWidget(b_pr_save, 0, Qt.AlignLeft)
+        f.addWidget(c_pr)
+
+        # Security & Data Card
+        c_sec = CardWidget()
+        l_sec = QVBoxLayout(c_sec)
+        l_sec.setContentsMargins(14, 12, 14, 12)
+        l_sec.setSpacing(8)
+        l_sec.addWidget(StrongBodyLabel("🔐 الأمان والبيانات"))
+        sbtns = QHBoxLayout()
+        b_pw = PushButton("تغيير كلمة المرور")
+        b_pw.clicked.connect(self.change_password_dialog)
+        sbtns.addWidget(b_pw)
+        if self.is_admin:
+            b_u = PushButton("➕ مستخدم جديد")
+            b_u.clicked.connect(self.add_user_dialog)
+            b_br = PushButton("🏬 الفروع")
+            b_br.clicked.connect(self.branches_dialog)
+            sbtns.addWidget(b_u)
+            sbtns.addWidget(b_br)
+        b_bk = PrimaryPushButton("💾 نسخة احتياطية")
+        b_bk.clicked.connect(self.do_backup)
+        b_rs = PushButton("♻️ استعادة نسخة")
+        b_rs.clicked.connect(self.do_restore)
+        b_imp = PushButton("📥 استيراد CSV")
+        b_imp.clicked.connect(self.import_drugs)
+        b_exp = PushButton("📤 تصدير CSV")
+        b_exp.clicked.connect(self.export_drugs)
+        for b in (b_bk, b_rs, b_imp, b_exp):
+            sbtns.addWidget(b)
+        sbtns.addStretch(1)
+        l_sec.addLayout(sbtns)
+        self.lbl_backup = CaptionLabel("لم يتم عمل نسخة احتياطية بعد في هذه الجلسة.")
+        l_sec.addWidget(self.lbl_backup)
+        f.addWidget(c_sec)
+
+        # Catalog Sources & Cloud Sync Card
+        import catalog_sources
+        catalog_sources.build_notice(f)
+
+        c_cl = CardWidget()
+        l_cl = QVBoxLayout(c_cl)
+        l_cl.setContentsMargins(14, 12, 14, 12)
+        l_cl.setSpacing(8)
+        l_cl.addWidget(StrongBodyLabel("☁️ المزامنة السحابية (Supabase)"))
+        cbtns = QHBoxLayout()
+        self.btn_cloud_pull = PrimaryPushButton("⬇️ سحب الكتالوج من السحابة")
+        self.btn_cloud_pull.clicked.connect(self.cloud_pull)
+        self.btn_cloud_push = PushButton("⬆️ رفع كل الأصناف للسحابة")
+        self.btn_cloud_push.clicked.connect(self.cloud_push_all)
+        b_cref = PushButton("🔄 تحديث الحالة")
+        b_cref.clicked.connect(self._cloud_refresh_label)
+        cbtns.addWidget(self.btn_cloud_pull)
+        cbtns.addWidget(self.btn_cloud_push)
+        cbtns.addWidget(b_cref)
+        cbtns.addStretch(1)
+        l_cl.addLayout(cbtns)
+        self.lbl_cloud = BodyLabel("")
+        self.lbl_cloud.setWordWrap(True)
+        l_cl.addWidget(self.lbl_cloud)
+        f.addWidget(c_cl)
+        self._cloud_refresh_label()
+
+        # Updater & Automation Card
+        c_up = CardWidget()
+        l_up = QVBoxLayout(c_up)
+        l_up.setContentsMargins(14, 12, 14, 12)
+        l_up.setSpacing(8)
+        l_up.addWidget(StrongBodyLabel("🔄 التحديثات والمهام التلقائية"))
+        ubtns = QHBoxLayout()
+        self.btn_update_check = PushButton("🔍 التحقق من التحديثات الآن")
+        self.btn_update_check.clicked.connect(self.update_check_now)
+        self.btn_update_apply = PrimaryPushButton("⬇️ تحميل وتثبيت التحديث")
+        self.btn_update_apply.clicked.connect(self.update_apply_now)
+        self.btn_update_apply.setEnabled(False)
+        ubtns.addWidget(self.btn_update_check)
+        ubtns.addWidget(self.btn_update_apply)
+        ubtns.addStretch(1)
+        l_up.addLayout(ubtns)
+        self.lbl_update = CaptionLabel(self._update_status_text())
+        self.lbl_update.setWordWrap(True)
+        l_up.addWidget(self.lbl_update)
+        self._refresh_update_ui()
+
+        import automation
+        self.chk_autosync = CheckBox("مزامنة الكتالوج من السحابة تلقائياً كل 24 ساعة")
+        self.chk_autosync.setChecked(self.db.get_setting("autosync_enabled", "1") != "0")
+        self.chk_autosync.stateChanged.connect(lambda _s: self._save_automation_flags())
+        self.chk_autobackup = CheckBox("نسخة احتياطية تلقائية من قاعدة البيانات كل 24 ساعة")
+        self.chk_autobackup.setChecked(self.db.get_setting("autobackup_enabled", "1") != "0")
+        self.chk_autobackup.stateChanged.connect(lambda _s: self._save_automation_flags())
+        l_up.addWidget(self.chk_autosync)
+        l_up.addWidget(self.chk_autobackup)
+        self.lbl_automation = CaptionLabel(automation.status_text(self.db))
+        l_up.addWidget(self.lbl_automation)
+        f.addWidget(c_up)
+
+        # Audit Log Card
+        c_au = CardWidget()
+        l_au = QVBoxLayout(c_au)
+        l_au.setContentsMargins(14, 12, 14, 12)
+        l_au.setSpacing(6)
+        l_au.addWidget(StrongBodyLabel("🧾 سجل التدقيق — كل ما يحدث في النظام"))
+        af = QHBoxLayout()
+        af.addWidget(BodyLabel("بحث:"))
+        self.e_audit_filter = LineEdit()
+        self.e_audit_filter.setFixedWidth(180)
+        af.addWidget(self.e_audit_filter)
+        af.addWidget(BodyLabel("الإجراء:"))
+        self.cb_audit_action = ComboBox()
+        self.cb_audit_action.setMinimumWidth(160)
+        af.addWidget(self.cb_audit_action)
+        af.addWidget(BodyLabel("المستخدم:"))
+        self.cb_audit_user = ComboBox()
+        self.cb_audit_user.setMinimumWidth(120)
+        af.addWidget(self.cb_audit_user)
+        b_au = PrimaryPushButton("🔍 عرض")
+        b_au.clicked.connect(self.audit_refresh)
+        b_au_csv = PushButton("⬇️ تصدير سجل النشاط CSV")
+        b_au_csv.clicked.connect(lambda: self.export_log_csv("activity"))
+        af.addWidget(b_au)
+        af.addWidget(b_au_csv)
+        af.addStretch(1)
+        l_au.addLayout(af)
+        self.lbl_audit_count = CaptionLabel("")
+        l_au.addWidget(self.lbl_audit_count)
+        self.txt_audit, self.txt_audit_detail = self._make_log_view(l_au, "audit")
+        f.addWidget(c_au)
+        self.audit_refresh()
+
+        # System Log Card
+        c_sy = CardWidget()
+        l_sy = QVBoxLayout(c_sy)
+        l_sy.setContentsMargins(14, 12, 14, 12)
+        l_sy.setSpacing(6)
+        l_sy.addWidget(StrongBodyLabel("🛠️ سجل النظام — الأخطاء والتحديثات والتشغيل"))
+        sf = QHBoxLayout()
+        sf.addWidget(BodyLabel("المستوى:"))
+        self.cb_sys_level = ComboBox()
+        self.cb_sys_level.addItems(["", "error", "warning", "info"])
+        sf.addWidget(self.cb_sys_level)
+        b_sy = PrimaryPushButton("🔍 عرض")
+        b_sy.clicked.connect(self.system_log_refresh)
+        b_sy_csv = PushButton("⬇️ تصدير سجل النظام CSV")
+        b_sy_csv.clicked.connect(lambda: self.export_log_csv("system"))
+        sf.addWidget(b_sy)
+        sf.addWidget(b_sy_csv)
+        sf.addStretch(1)
+        l_sy.addLayout(sf)
+        self.txt_syslog, self.txt_syslog_detail = self._make_log_view(l_sy, "sys")
+        f.addWidget(c_sy)
+        self.system_log_refresh()
+
+        # Remote Monitoring Card (Owner)
+        if self.is_admin:
+            c_rm = CardWidget()
+            l_rm = QVBoxLayout(c_rm)
+            l_rm.setContentsMargins(14, 12, 14, 12)
+            l_rm.setSpacing(8)
+            l_rm.addWidget(StrongBodyLabel("📡 المتابعة عن بعد (للمالك فقط)"))
+            self.lbl_remote = BodyLabel("")
+            self.lbl_remote.setWordWrap(True)
+            l_rm.addWidget(self.lbl_remote)
+            rf = QHBoxLayout()
+            rf.addWidget(BodyLabel("مستوى التفاصيل:"))
+            self.cb_remote_level = ComboBox()
+            self.cb_remote_level.addItems(["summary", "full"])
+            rf.addWidget(self.cb_remote_level)
+            b_rp = PushButton("👁️ اعرض ما سيُرسل ووجهته")
+            b_rp.clicked.connect(self.remote_preview)
+            b_re = PrimaryPushButton("✅ تفعيل")
+            b_re.clicked.connect(self.remote_enable)
+            b_rd = PushButton("⛔ إيقاف")
+            b_rd.clicked.connect(self.remote_disable)
+            for b in (b_rp, b_re, b_rd):
+                rf.addWidget(b)
+            rf.addStretch(1)
+            l_rm.addLayout(rf)
+            f.addWidget(c_rm)
+            self.remote_refresh()
+
+    def save_pharmacy_name(self):
+        self.db.set_setting("pharmacy_name", self.e_pharmacy.text().strip())
+        self.db.set_setting("pharmacy_phone", self.e_pharmacy_phone.text().strip())
+        self.db.conn.commit()
+        self.update_topbar()
+        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية", parent=self)
+
+    def save_printer_settings(self):
+        if receipt_printer is None:
+            messagebox.showerror("خطأ", "ملف printer.py غير موجود", parent=self)
+            return
+        try:
+            cp864 = int(self.e_cp864.text().strip() or "37")
+            cp1256 = int(self.e_cp1256.text().strip() or "50")
+            if not (0 <= cp864 <= 255 and 0 <= cp1256 <= 255):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("خطأ", "رقم صفحة الترميز يجب أن يكون عدداً بين 0 و 255", parent=self)
+            return
+        self.db.set_setting(receipt_printer.SETTING_PRINTER_TYPE, self._pr_type)
+        self.db.set_setting(receipt_printer.SETTING_PRINTER_NAME, self.cb_printer_name.text().strip())
+        self.db.set_setting(receipt_printer.SETTING_PRINTER_WIDTH, self.cb_printer_width.currentText())
+        self.db.set_setting(receipt_printer.SETTING_PRINTER_KICK, "1" if self.chk_printer_kick.isChecked() else "0")
+        self.db.set_setting(receipt_printer.SETTING_CP864_PAGE, str(cp864))
+        self.db.set_setting(receipt_printer.SETTING_CP1256_PAGE, str(cp1256))
+        messagebox.showinfo("تم", "تم حفظ إعدادات الطباعة", parent=self)
+
+    def change_password_dialog(self):
+        win = QDialog(self)
+        win.setWindowTitle("تغيير كلمة المرور")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(8)
+        ents = {}
+        for key, lbl in [
+            ("current", "كلمة المرور الحالية"),
+            ("new", "كلمة المرور الجديدة (8 أحرف على الأقل)"),
+            ("confirm", "تأكيد كلمة المرور الجديدة"),
+        ]:
+            lay.addWidget(CaptionLabel(lbl))
+            e = PasswordLineEdit()
+            lay.addWidget(e)
+            ents[key] = e
+
+        def save():
+            from database import _verify_password
+            row = self.db.conn.execute("SELECT password_hash FROM users WHERE username=?", (self.username,)).fetchone()
+            if not row or not _verify_password(ents["current"].text(), row["password_hash"]):
+                messagebox.showerror("خطأ", "كلمة المرور الحالية غير صحيحة", parent=win)
+                return
+            new = ents["new"].text()
+            if len(new) < 8:
+                messagebox.showerror("خطأ", "كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل", parent=win)
+                return
+            if new != ents["confirm"].text():
+                messagebox.showerror("خطأ", "تأكيد كلمة المرور لا يطابق كلمة المرور الجديدة", parent=win)
+                return
+            self.db.change_password(self.username, new)
+            self.db.audit(self.username, "change_password", "")
+            win.accept()
+            messagebox.showinfo("تم", "تم تغيير كلمة المرور", parent=self)
+
+        b = PrimaryPushButton("💾 تغيير كلمة المرور")
+        b.clicked.connect(save)
+        lay.addWidget(b)
+        ui_theme.fit_dialog_widget(win, 420, 320)
+        win.exec()
+
+    def add_user_dialog(self):
+        win = QDialog(self)
+        win.setWindowTitle("مستخدم جديد")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(8)
+        ents = {}
+        for key, lbl in [("username", "اسم المستخدم"), ("password", "كلمة المرور"), ("full", "الاسم الكامل")]:
+            lay.addWidget(CaptionLabel(lbl))
+            e = PasswordLineEdit() if key == "password" else LineEdit()
+            lay.addWidget(e)
+            ents[key] = e
+
+        lay.addWidget(CaptionLabel("الدور:"))
+        role_state = {"role": "cashier"}
+        rgrp = QButtonGroup(win)
+        rrow = QHBoxLayout()
+        for val, lbl_txt in (("cashier", "موظف"), ("admin", "مدير")):
+            rb = QRadioButton(lbl_txt)
+            if val == "cashier":
+                rb.setChecked(True)
+            rb.toggled.connect(lambda c, v=val: role_state.__setitem__("role", v) if c else None)
+            rgrp.addButton(rb)
+            rrow.addWidget(rb)
+        rrow.addStretch(1)
+        lay.addLayout(rrow)
+
+        lay.addWidget(CaptionLabel("الفرع:"))
+        _branches = self.db.list_branches(active_only=True)
+        cb_branch = ComboBox()
+        cb_branch.addItems(["— بدون فرع —"] + [b["name"] for b in _branches])
+        lay.addWidget(cb_branch)
+
+        def save():
+            if not ents["username"].text().strip() or len(ents["password"].text()) < 8:
+                messagebox.showerror("خطأ", "أدخل اسم مستخدم وكلمة مرور 8 أحرف على الأقل", parent=win)
+                return
+            try:
+                bid = _branches[cb_branch.currentIndex() - 1]["id"] if cb_branch.currentIndex() > 0 else None
+                self.db.create_user(ents["username"].text().strip(), ents["password"].text(), role_state["role"], ents["full"].text().strip(), bid)
+            except Exception as e:
+                messagebox.showerror("خطأ", "اسم المستخدم موجود بالفعل: %s" % e, parent=win)
+                return
+            win.accept()
+            messagebox.showinfo("تم", "تمت إضافة المستخدم", parent=self)
+
+        b = PrimaryPushButton("حفظ")
+        b.clicked.connect(save)
+        lay.addWidget(b)
+        ui_theme.fit_dialog_widget(win, 400, 380)
+        win.exec()
+
+    def do_backup(self):
+        if not self.is_admin:
+            messagebox.showerror("صلاحيات", "النسخ الاحتياطي للمدير فقط", parent=self)
+            return
+        try:
+            dest = self.db.backup()
+        except Exception as e:
+            messagebox.showerror("خطأ في النسخ الاحتياطية", "تعذر حفظ النسخة الاحتياطية: %s" % e, parent=self)
+            return
+        if hasattr(self, "lbl_backup"):
+            self.lbl_backup.setText("آخر نسخة احتياطية: %s" % dest)
+        self.db.audit(self.username, "backup", dest)
+        self.db.syslog("info", "desktop", "backup_ok", os.path.basename(dest))
+        messagebox.showinfo("تم", "تم حفظ نسخة احتياطية (تم التحقق من سلامتها) في:\n%s" % dest, parent=self)
+        self.show_banner("💾 تم حفظ نسخة احتياطية: %s" % dest, "success")
+
+    def do_restore(self):
+        if not self.is_admin:
+            messagebox.showerror("صلاحيات", "استعادة نسخة احتياطية صلاحية المدير فقط", parent=self)
+            return
+        path = messagebox.get_open_filename(parent=self, title="اختر ملف النسخة الاحتياطية", filetypes=[("SQLite DB", "*.db"), ("كل الملفات", "*.*")])
+        if not path:
+            return
+        if not DB.verify_backup(path):
+            messagebox.showerror("خطأ", "هذا الملف ليس نسخة احتياطية صالحة — لم يتغير شيء", parent=self)
+            return
+        if not messagebox.askyesno(
+            "استعادة نسخة احتياطية",
+            "سيتم استبدال قاعدة البيانات الحالية بهذه النسخة.\n"
+            "النسخة الحالية ستُحفظ جانباً باسم pharmacy.db.before-restore.\nهل أنت متأكد؟",
+            parent=self,
+        ):
+            return
+        try:
+            if getattr(self, "mobile_server", None) is not None:
                 try:
-                    expiry, total_loss = ai_forecast.expiry_risk_for_all(wdb, horizon_days=horizon)
-                except Exception:
-                    expiry, total_loss = [], 0.0
-                try:
-                    fastest, slowest = ai_forecast.get_movers(wdb, days=30, limit=5)
-                except Exception:
-                    fastest, slowest = [], []
-                return {
-                    "reorder": reorder,
-                    "expiry": expiry,
-                    "loss": total_loss,
-                    "fastest": fastest,
-                    "slowest": slowest,
-                }
-            finally:
-                try:
-                    wdb.close()
+                    self.mobile_server.stop()
                 except Exception:
                     pass
+                self.mobile_server = None
+            self.db.close()
+            db_path = self.db.path
+            keep = os.path.join(BASE, "pharmacy.db.before-restore")
+            for suffix in ("", "-wal", "-shm"):
+                p = db_path + suffix
+                if os.path.exists(p):
+                    try:
+                        os.rename(p, keep + suffix)
+                    except Exception:
+                        pass
+            shutil.copyfile(path, db_path)
+            self.db = DB(path=db_path)
+            self.db.set_actor(self.username, "desktop")
+            _rb, _ru = self.db.scope_for_user(self.username)
+            self.db.set_scope(_rb, _ru)
+            self.db.audit(self.username, "restore", "restored from %s" % path)
+            self.db.syslog("warning", "desktop", "restore_done", "database replaced from %s" % os.path.basename(path))
+            messagebox.showinfo("تم", "تمت الاستعادة من:\n%s\nأعد تشغيل البرنامج لتحديث كل الشاشات." % path, parent=self)
+            self.show_banner("✅ تمت استعادة النسخة الاحتياطية — أعد تشغيل البرنامج", "success")
+        except Exception as e:
+            messagebox.showerror("خطأ", "فشلت الاستعادة: %s\nراجع ملف error.log" % e, parent=self)
+
+    def import_drugs(self):
+        path = messagebox.get_open_filename(parent=self, filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            added, updated = self.db.import_drugs_csv(path, self.username)
+        except Exception as e:
+            messagebox.showerror("خطأ في الاستيراد", str(e), parent=self)
+            return
+        messagebox.showinfo("تم", "تم الاستيراد: %d صنف جديد، %d موجود بالفعل." % (added, updated), parent=self)
+        self.inv_refresh()
+        self.pos_search_refresh()
+
+    def _cloud_status_text(self):
+        try:
+            import cloud_sync
+            st = cloud_sync.status(self.db)
+        except Exception as e:
+            return "المزامنة السحابية غير متاحة: %s" % e
+        if not st.get("configured"):
+            return (
+                "المزامنة غير مفعّلة بعد. للتفعيل: انسخ الملف supabase_config.example.json "
+                "إلى supabase_config.json بجوار البرنامج واكتب فيه رابط المشروع والمفتاح."
+            )
+        parts = ["المزامنة مفعّلة — أي صنف جديد أو معدّل يُرفع للسحابة تلقائياً."]
+        parts.append("فواتير الهاتف السحابية: تُسحب وتُسجَّل تلقائياً كل 15 ثانية عند توفر الإنترنت.")
+        for key, label in (
+            ("orders_last", "آخر فاتورة سحابية: "),
+            ("orders_error", "آخر خطأ في الفواتير السحابية: "),
+            ("last_pull", "آخر سحب: "),
+            ("last_push", "آخر رفع: "),
+            ("last_error", "آخر خطأ: "),
+        ):
+            if st.get(key):
+                parts.append(label + str(st[key]))
+        return "\n".join(parts)
+
+    def _cloud_refresh_label(self):
+        if not hasattr(self, "lbl_cloud"):
+            return
+        txt = self._cloud_status_text()
+        if "آخر خطأ" in txt or "غير متاحة" in txt:
+            colour = self.pal["danger"]
+        elif "غير مفعّلة" in txt:
+            colour = self.pal["warning"]
+        elif "المزامنة مفعّلة" in txt:
+            colour = self.pal["success"]
+        else:
+            colour = self.pal["muted"]
+        self.lbl_cloud.setText(txt)
+        self.lbl_cloud.setStyleSheet(f"color: {colour};")
+
+    def cloud_pull(self):
+        import cloud_sync
+        import supabase_client
+        if not supabase_client.is_configured():
+            messagebox.showerror("المزامنة السحابية", "إعداد Supabase غير موجود.", parent=self)
+            return
+        if not messagebox.askyesno("سحب الكتالوج من السحابة", "سيُسحب كل المنتجات من السحابة وتحدّث بياناتها وأسعارها محلياً. متابعة؟", parent=self):
+            return
+        self.btn_cloud_pull.setEnabled(False)
+        self.show_banner("⏳ جاري سحب الكتالوج من السحابة...", "info")
+        db_path = self.db.path
+        username = self.username
+
+        def work():
+            db = DB(path=db_path, init=False)
+            try:
+                return cloud_sync.pull_catalog(db, username)
+            finally:
+                db.close()
 
         def done(result, error):
             def ui():
-                if seq != getattr(self, "_ai_seq", 0):
-                    return  # a newer request superseded this one
-                self._ai_thread_running = False
-                if error is not None or result is None:
-                    try:
-                        self.lbl_ai_summary.setText("⚠️ تعذر حساب التنبؤ: %s" % error)
-                    except Exception:
-                        pass
+                self.btn_cloud_pull.setEnabled(True)
+                self._cloud_refresh_label()
+                if error is not None:
+                    self.db.syslog("error", "cloud_sync", "pull_failed", str(error)[:300])
+                    messagebox.showerror("خطأ في المزامنة", str(error), parent=self)
                     return
-                self._ai_apply(result)
-
+                added, updated, skipped = result
+                self.show_banner("✅ اكتمل السحب من السحابة", "success")
+                messagebox.showinfo("تم", "اكتمل السحب: %d جديد، %d محدّث، %d متجاهَل" % (added, updated, skipped), parent=self)
+                self.inv_refresh()
+                self.pos_search_refresh()
             self._ui_post(ui)
 
         cloud_sync.run_in_background(work, done)
 
-    def _ai_apply(self, result):
-        """Paint a finished forecast result (UI thread only)."""
-        self.ai_reorder = result.get("reorder") or []
-        self.ai_expiry = result.get("expiry") or []
-        total_loss = result.get("loss") or 0.0
-        fastest = result.get("fastest") or []
-        slowest = result.get("slowest") or []
-        self.ai_forecasts = {r["drug_id"]: r for r in self.ai_reorder}
-        self.ai_visible = [r for r in self.ai_reorder if r["urgency"] in ("حرجة", "عالية", "عادية")]
-        # v6.33: the table used to get EVERY row. On a 55k catalog that was
-        # 10,000 rows ≈ 300k widgets, which made the whole window sluggish
-        # (theme switching repolished all of them) and ate memory. The list
-        # and the CSV export still use the full `ai_visible`.
-        shown = self.ai_visible[:self.AI_TABLE_ROWS]
-        self.ai_shown = shown
-        if not self.ai_visible:
-            ui_theme.set_table_rows(self.tree_ai, [("لا توجد أصناف تحتاج طلب حالياً ✅", "—", "—", "—", "—", "—", "—", "—", "—")])
-        else:
-            p = ui_theme.palette(self.theme_name, self.ui_accent)
-            rows = [
-                (
-                    r["drug_name"], "%.1f" % r["stock_boxes"], "%.2f" % r["daily_rate"],
-                    "%.0f" % r["forecast_total"], "%.0f" % r["reorder_point"],
-                    r["suggested_boxes"], r["supplier_name"], r["urgency"], "%d%%" % r["confidence"],
-                )
-                for r in shown
-            ]
-            styles = [
-                (p["danger"], p["danger_bg"]) if r["urgency"] == "حرجة"
-                else ((p["warning"], p["warning_bg"]) if r["urgency"] == "عالية" else None)
-                for r in shown
-            ]
-            if len(self.ai_visible) > len(shown):
-                rows.append(("… و %d صنف آخر — القائمة كاملة في تصدير CSV" % (len(self.ai_visible) - len(shown)),
-                             "—", "—", "—", "—", "—", "—", "—", "—"))
-                styles.append((p["muted"], None))
-            ui_theme.set_table_rows(self.tree_ai, rows, styles)
+    def cloud_push_all(self):
+        import cloud_sync
+        import supabase_client
+        if not supabase_client.is_configured():
+            messagebox.showerror("المزامنة السحابية", "إعداد Supabase غير موجود.", parent=self)
+            return
+        if not messagebox.askyesno("رفع الأصناف للسحابة", "سيُرفع كل الأصناف المحلية إلى السحابة وتحدّث أسعارها هناك. متابعة؟", parent=self):
+            return
+        self.btn_cloud_push.setEnabled(False)
+        self.show_banner("⏳ جاري رفع الأصناف للسحابة...", "info")
+        db_path = self.db.path
 
-        p = ui_theme.palette(self.theme_name, self.ui_accent)
-        exp_rows = []
-        exp_styles = []
-        for row in self.ai_expiry:
-            if row["unsold_units"] <= 0:
-                continue
-            exp_rows.append((row["drug"], row["batch_no"], row["expiry"], row["qty_units"], row["expected_sell"], "%.2f" % row["loss_egp"], "%s (%s)" % (row["suggestion"], row["risk"])))
-            exp_styles.append(
-                (p["danger"], p["danger_bg"]) if row["risk"] == "عالية"
-                else ((p["warning"], p["warning_bg"]) if row["risk"] == "متوسطة" else (p["success"], p["success_bg"]))
-            )
-        ui_theme.set_table_rows(self.tree_ai_exp, exp_rows, exp_styles)
+        def work():
+            db = DB(path=db_path, init=False)
+            try:
+                return cloud_sync.push_all(db)
+            finally:
+                db.close()
 
-        critical = [r for r in self.ai_reorder if r["urgency"] == "حرجة"]
-        high = [r for r in self.ai_reorder if r["urgency"] == "عالية"]
-        total_sold_30d = sum(f["units"] for f in fastest)
-        low_conf = [r for r in self.ai_reorder if r["daily_rate"] > 0 and r["confidence"] < 40]
-        self.ai_set_movers(
-            fastest if total_sold_30d else [],
-            slowest if total_sold_30d else [],
-            len(low_conf),
-        )
-        self.lbl_ai_summary.setText(
-            "هذه الأرقام محسوبة تلقائياً من مبيعاتك المسجلة في آخر 30 يوماً — لا تُدخل أي رقم يدوياً."
-        )
+        def done(result, error):
+            def ui():
+                self.btn_cloud_push.setEnabled(True)
+                self._cloud_refresh_label()
+                if error is not None:
+                    self.db.syslog("error", "cloud_sync", "push_failed", str(error)[:300])
+                    messagebox.showerror("خطأ في المزامنة", str(error), parent=self)
+                    return
+                sent, failed = result
+                self.show_banner("✅ اكتمل الرفع للسحابة", "success")
+                messagebox.showinfo("تم", "اكتمل الرفع: %d صنف، فشل %d" % (sent, failed), parent=self)
+            self._ui_post(ui)
+
+        cloud_sync.run_in_background(work, done)
+
+    def _save_automation_flags(self):
+        self.db.set_setting("autosync_enabled", "1" if self.chk_autosync.isChecked() else "0")
+        self.db.set_setting("autobackup_enabled", "1" if self.chk_autobackup.isChecked() else "0")
+        self._refresh_automation_status()
+
+    def _refresh_automation_status(self):
+        import automation
+        if hasattr(self, "lbl_automation"):
+            self.lbl_automation.setText(automation.status_text(self.db))
+
+    def _update_status_text(self):
         try:
-            self.ai_cards["critical"].set_values(str(len(critical)))
-            self.ai_cards["high"].set_values(str(len(high)))
-            self.ai_cards["loss"].set_values(money(total_loss), "تشغيلات تنتهي خلال 90 يوم")
-        except Exception:
-            pass
-        if not fastest or sum(f["units"] for f in fastest) == 0:
-            self.lbl_ai_note.setText(
-                "لا توجد مبيعات مسجلة بعد في قاعدة البيانات — التنبؤ الآن تقديري جداً. "
-                "سجّل مبيعات ومشتريات لمدة أسبوعين على الأقل وستبدأ الثقة والدقة في الارتفاع."
-            )
-        elif low_conf:
-            self.lbl_ai_note.setText("⚠️ %d صنف بتنبؤ ثقة منخفضة (<40%%) — اعتمد على خبرتك قبل الطلب بكميات كبيرة." % len(low_conf))
-        else:
-            self.lbl_ai_note.setText("التنبؤ تقديري ويعتمد على مبيعاتك المسجلة فقط — كل ما تبيع أكتر، الدقة تزيد.")
+            import updater
+            return updater.status_text(self.db)
+        except Exception as e:
+            return "فحص التحديثات غير متاح: %s" % e
 
-    def ai_set_movers(self, fastest, slowest, low_conf_count):
-        """Fill the summary rows (v6.40). Latin values go LTR + left-aligned so
-        the name and its count stay one readable unit; Arabic values stay RTL."""
-        def put(key, text):
-            lbl = getattr(self, "ai_sum_rows", {}).get(key)
-            if lbl is None:
+    def _refresh_update_ui(self, result=None):
+        if hasattr(self, "lbl_update"):
+            self.lbl_update.setText(self._update_status_text())
+        if result and result.get("status") == "update_available":
+            self._pending_update = dict(result["latest"])
+            self._pending_update["unverified_install"] = result.get("unverified_install", False)
+        elif result and result.get("status") == "up_to_date":
+            self._pending_update = None
+        available = bool(getattr(self, "_pending_update", None)) and not getattr(self, "_update_installing", False) and not getattr(self, "_update_restart_required", False)
+        if hasattr(self, "btn_update_apply"):
+            self.btn_update_apply.setEnabled(available)
+
+    def _startup_update_check(self):
+        import updater
+        if hasattr(self, "_update_qtimer"):
+            self._update_qtimer.start(updater.CHECK_INTERVAL_MS)
+        self._run_update_check(manual=False)
+
+    def update_check_now(self):
+        self._run_update_check(manual=True)
+
+    def _run_update_check(self, manual=False):
+        import cloud_sync
+        import updater
+        if getattr(self, "_update_check_busy", False) or getattr(self, "_update_installing", False) or getattr(self, "_update_restart_required", False):
+            return
+        self._update_check_busy = True
+        if hasattr(self, "btn_update_check"):
+            self.btn_update_check.setEnabled(False)
+        db_path = self.db.path
+
+        def work():
+            db = DB(path=db_path, init=False)
+            try:
+                return updater.check_for_update(db)
+            finally:
+                db.close()
+
+        def done(result, error):
+            def ui():
+                self._update_check_busy = False
+                if hasattr(self, "btn_update_check"):
+                    self.btn_update_check.setEnabled(True)
+                self._refresh_update_ui(result)
+                if error is not None or not result or result.get("status") == "error":
+                    if manual:
+                        messagebox.showerror("فحص التحديثات", str(error or (result or {}).get("error", "تعذر الفحص")), parent=self)
+                    return
+                if result.get("status") == "update_available":
+                    if manual or updater.notification_due(self.db, result):
+                        self._show_update_notice(result)
+                elif manual:
+                    messagebox.showinfo("التحديثات", "النسخة المسجلة تطابق آخر كود على main", parent=self)
+            self._ui_post(ui)
+
+        cloud_sync.run_in_background(work, done)
+
+    def _show_update_notice(self, result):
+        import updater
+        existing = getattr(self, "_update_notice", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            return
+        latest = dict(result["latest"])
+        latest["unverified_install"] = result.get("unverified_install", False)
+        self._pending_update = latest
+
+        win = QDialog(self)
+        self._update_notice = win
+        win.setWindowTitle("تحديث البرنامج")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 540, 290)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        title = "تحديث متاح للبرنامج" if not latest["unverified_install"] else "تحقق من نسخة البرنامج"
+        lay.addWidget(SubtitleLabel(title))
+        lines = (
+            ["لا يمكن تحديد نسخة التثبيت الحالية.", "يمكنك تنزيل آخر كود من main باختيارك."]
+            if latest["unverified_install"]
+            else ["يوجد كود أحدث على فرع main جاهز للتنزيل."]
+        )
+        lines += ["لن يثبت أي تحديث دون موافقتك.", "احفظ الشغل وأوقف سيرفر الموبايل قبل التثبيت.", "لاحقاً = تذكير بعد 24 ساعة لهذا التحديث."]
+        lbl = BodyLabel("\n".join(lines))
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        lay.addWidget(CaptionLabel(latest["sha"][:12]))
+        lay.addStretch(1)
+
+        btns = QHBoxLayout()
+        def dismiss():
+            updater.snooze_update(self.db, latest["sha"])
+            win.reject()
+            self._update_notice = None
+
+        def install():
+            self._pending_update = latest
+            win.accept()
+            self._update_notice = None
+            self.update_apply_now()
+
+        b_inst = PrimaryPushButton("تحميل وتثبيت الآن")
+        b_inst.clicked.connect(install)
+        b_lat = PushButton("لاحقاً: 24 ساعة")
+        b_lat.clicked.connect(dismiss)
+        btns.addWidget(b_inst)
+        btns.addWidget(b_lat)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        win.show()
+
+    def _update_progress_open(self):
+        """نافذة تقدّم حقيقية للتحديث: النسبة، المرحلة، وزر إلغاء (v6.46).
+
+        قبل كده كان فيه سطر واحد "جاري التنزيل" بلا نسبة ولا إلغاء، فأي
+        اتصال بطيء كان يخلي البرنامج يبان كأنه علّق.
+        """
+        win = QDialog(self)
+        win.setWindowTitle("تحديث البرنامج")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 470, 230)
+        win.setModal(True)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        lbl_phase = BodyLabel("جارٍ تنزيل التحديث...")
+        lbl_phase.setWordWrap(True)
+        lay.addWidget(lbl_phase)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(True)
+        lay.addWidget(bar)
+        lbl_detail = CaptionLabel("")
+        lbl_detail.setWordWrap(True)
+        lay.addWidget(lbl_detail)
+        lay.addStretch(1)
+
+        state = {"cancel": threading.Event(), "closed": False}
+        row = QHBoxLayout()
+        b_cancel = PushButton("إلغاء التحديث")
+        b_close = PushButton("إغلاق")
+        b_close.setVisible(False)
+
+        def ask_cancel():
+            if state["cancel"].is_set():
                 return
-            lbl.setText(text)
-            # every value starts at the same x, so the column has one clean edge
-            latin = any("a" <= ch.lower() <= "z" for ch in text)
-            lbl.setLayoutDirection(Qt.LeftToRight if latin else Qt.RightToLeft)
-            lbl.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignTop)
+            if not messagebox.askyesno(
+                    "إلغاء التحديث",
+                    "إلغاء التنزيل الآن؟ لن يتغيّر أي ملف في البرنامج.",
+                    parent=win):
+                return
+            state["cancel"].set()
+            lbl_phase.setText("جارٍ الإلغاء... انتظر لحظة")
+            bar.setEnabled(False)
+            b_cancel.setEnabled(False)
 
-        put("fast", _movers_text(fastest, "لا توجد مبيعات مسجلة بعد"))
-        put("slow", _movers_text(slowest, "لا توجد مبيعات مسجلة بعد"))
-        put("lowconf", "لا يوجد" if not low_conf_count else "%d صنف" % int(low_conf_count))
+        b_cancel.clicked.connect(ask_cancel)
+        b_close.clicked.connect(win.accept)
+        row.addWidget(b_cancel)
+        row.addStretch(1)
+        row.addWidget(b_close)
+        lay.addLayout(row)
 
-    def ai_show_detail(self):
-        idx = ui_theme.selected_row_index(self.tree_ai)
-        shown = getattr(self, "ai_shown", None) or getattr(self, "ai_visible", [])
-        if idx is None or idx >= len(shown):
+        def close_later():
+            state["closed"] = True
+            b_cancel.setVisible(False)
+            b_close.setVisible(True)
+            win.accept()
+
+        win._update_state = state
+        win._update_ui = dict(phase=lbl_phase, bar=bar, detail=lbl_detail,
+                              cancel=b_cancel, close=b_close,
+                              finish=close_later)
+        return win
+
+    def update_apply_now(self):
+        import cloud_sync
+        import updater
+        if getattr(self, "_update_installing", False) or getattr(self, "_update_restart_required", False):
             return
-        row = shown[idx]
-        drug = self.db.get_drug(row["drug_id"])
-        if not drug:
+        if not getattr(self, "_pending_update", None):
+            messagebox.showinfo("لا يوجد تحديث", "افحص التحديثات أولاً — لا يوجد تحديث معلّق.", parent=self)
             return
-        self.ai_selected_drug = drug
+        latest = dict(self._pending_update)
+        if getattr(self, "cart", []) or getattr(self, "purchase_lines", []):
+            messagebox.showinfo("احفظ العمل أولاً", "احفظ أو امسح سلة البيع ومسودة المشتريات قبل التثبيت", parent=self)
+            return
+        server = getattr(self, "mobile_server", None)
+        if server is not None and server.running:
+            messagebox.showinfo("أوقف سيرفر الموبايل", "أكمل فواتير الهواتف وأوقف سيرفر الموبايل قبل التثبيت", parent=self)
+            return
+        if not self.is_admin:
+            messagebox.showinfo("تحديث البرنامج", "اطلب من المدير تثبيت التحديث من حسابه", parent=self)
+            return
+        if not messagebox.askyesno(
+            "تثبيت التحديث",
+            "سيُنزَّل آخر كود من GitHub ويُثبَّت فوق مجلد البرنامج.\n"
+            "قاعدة البيانات والإعدادات والنسخ الاحتياطية لن تتأثر. متابعة؟",
+            parent=self,
+        ):
+            return
+        self._update_installing = True
+        if hasattr(self, "btn_update_apply"):
+            self.btn_update_apply.setEnabled(False)
+        self.show_banner("⏳ جاري تنزيل التحديث وتثبيته...", "info")
+        db_path = self.db.path
+        base_dir = BASE
+        sha = latest["sha"]
+
+        # v6.46: نافذة تقدّم حقيقية مع إلغاء، بدل سطر واحد بلا نسبة
+        win = self._update_progress_open()
+        bits = win._update_ui
+        state = win._update_state
+        win.show()
+        last_pct = {"value": -1}
+
+        def progress(phase, done, total):
+            if phase == "download":
+                pct = int(done * 100 / total) if total else -1
+                if pct >= 0 and pct == last_pct["value"]:
+                    return
+                last_pct["value"] = pct
+                text = "جارٍ تنزيل التحديث..."
+                detail = ("%.1f من %.1f ميجابايت" % (done / 1048576.0, total / 1048576.0)
+                          if total else "%.1f ميجابايت" % (done / 1048576.0))
+            else:
+                pct = int(done * 100 / max(1, total))
+                if pct == last_pct["value"]:
+                    return
+                last_pct["value"] = pct
+                text = "جارٍ تثبيت الملفات..."
+                detail = "%d من %d ملف" % (done, total)
+
+            def paint():
+                try:
+                    bits["phase"].setText(text)
+                    if pct >= 0:
+                        bits["bar"].setValue(pct)
+                    bits["detail"].setText(detail)
+                except Exception:
+                    pass
+            self._ui_post(paint)
+
+        def work():
+            db = DB(path=db_path, init=False)
+            try:
+                return updater.apply_update(db, base_dir, sha, progress=progress,
+                                            cancel=state["cancel"].is_set)
+            finally:
+                db.close()
+
+        def done(result, error):
+            def ui():
+                self._update_installing = False
+                try:
+                    bits["finish"]()
+                except Exception:
+                    pass
+                was_cancelled = state["cancel"].is_set()
+                if error is None:
+                    self._pending_update = None
+                    self._update_restart_required = True
+                self._refresh_update_ui({"status": "up_to_date"} if error is None else None)
+                if error is not None:
+                    self.db.syslog("error", "updater", "update_failed", str(error))
+                    if was_cancelled:
+                        self.show_banner("⏹️ أُلغي التحديث — لم يتغيّر أي ملف", "info")
+                        messagebox.showinfo(
+                            "أُلغي التحديث",
+                            "تم إلغاء التحديث، ولم يتغيّر أي ملف في البرنامج.",
+                            parent=self)
+                        return
+                    self.show_banner("❌ فشل تثبيت التحديث", "error")
+                    messagebox.showerror(
+                        "فشل التحديث",
+                        "%s\n\nلم يتغيّر أي ملف. جرّب مرة أخرى، ولو تكرر نفس "
+                        "الخطأ استخدم git pull يدوياً." % error,
+                        parent=self)
+                    return
+                updated, _rollback = result
+                self.show_banner("✅ تم تثبيت التحديث — أعد تشغيل البرنامج", "success")
+                messagebox.showinfo("تم التحديث", "تم تثبيت التحديث (%d ملف).\nأغلق البرنامج وشغّله من جديد." % updated, parent=self)
+            self._ui_post(ui)
+
+        cloud_sync.run_in_background(work, done)
+
+    def _make_log_view(self, parent_lay, kind):
+        lst = QListWidget()
+        lst.setWordWrap(True)
+        lst.setMinimumHeight(200)
+        parent_lay.addWidget(lst)
+        parent_lay.addWidget(CaptionLabel("تفاصيل السطر المحدد (اضغط على أي سطر):"))
+        det = TextEdit()
+        det.setReadOnly(True)
+        det.setFont(ui_theme.qfont(10, family="Consolas"))
+        det.setFixedHeight(150)
+        parent_lay.addWidget(det)
+        lst.currentRowChanged.connect(lambda idx, k=kind: self._log_line_click(k, idx))
+        return lst, det
+
+    def _log_line_click(self, kind, idx):
+        rows = getattr(self, "_audit_rows" if kind == "audit" else "_sys_rows", [])
+        det = self.txt_audit_detail if kind == "audit" else self.txt_syslog_detail
+        if idx < 0 or idx >= len(rows):
+            return
+        row = rows[idx]
+        _bn = {b["id"]: b["name"] for b in self.db.list_branches()}
+        lines = []
+        for k, v in row.items():
+            if v in (None, ""):
+                continue
+            if k == "branch_id":
+                v = "%s (%s)" % (_bn.get(v, v), v)
+            lines.append("%s: %s" % (k, v))
+        det.setPlainText("\n".join(lines))
+
+    def remote_refresh(self):
         try:
-            daily = ai_forecast.get_daily_sales(self.db, drug["id"], days=90)
-        except Exception:
-            daily = []
-        stock_days = ("%.1f يوم" % row["days_of_stock"]) if row["days_of_stock"] < 900 else "— (لا يوجد معدل بيع)"
-        self.lbl_ai_detail.setText(
-            "تفاصيل: %s — معدل البيع %.2f وحدة/يوم | الاتجاه: %s (%+.1f%%) | الثقة: %d%%\n"
-            "المخزون الحالي يكفي %s | نقطة إعادة الطلب: %.0f وحدة | الكمية المقترحة: %d علبة (%d وحدة) | الطريقة: %s"
-            % (
-                row["drug_name"], row["daily_rate"], row["trend"], row["trend_pct"],
-                row["confidence"], stock_days, row["reorder_point"],
-                row["suggested_boxes"], row["suggested_units"], row["method"],
-            )
-        )
-        try:
-            self.txt_ai_chart.setPlainText("مبيعات آخر 14 يوم (وحدة/يوم):\n" + ai_forecast.text_chart(daily, days=14))
+            import remote_monitor
+            self.lbl_remote.setText(remote_monitor.status_text(self.db))
+            if remote_monitor.is_enabled(self.db):
+                self.cb_remote_level.setCurrentText(remote_monitor.level(self.db))
         except Exception:
             pass
 
-    def ai_create_order_list(self):
-        if not getattr(self, "ai_visible", None):
-            messagebox.showinfo("تنبيه", "لا توجد أصناف تحتاج طلب حالياً — حدّث التنبؤ أولاً", parent=self)
-            return
-        need = [r for r in self.ai_visible if r["suggested_boxes"] > 0]
-        if not need:
-            messagebox.showinfo("تنبيه", "لا توجد كميات مقترحة — المخزون يغطي توقع الـ %d يوم القادمة" % getattr(self, "ai_horizon", 30), parent=self)
-            return
-        by_supplier = {}
-        for r in need:
-            by_supplier.setdefault(r["supplier_name"], []).append(r)
+    def _remote_preview_text(self):
+        import remote_monitor
+        lvl = self.cb_remote_level.currentText() or "summary"
+        pv = remote_monitor.preview(self.db, lvl)
+        head = "الوجهة: %s\nالمستوى: %s\nلن يُرسل أي سجل قديم، فقط ما يُسجَّل بعد التفعيل.\n" % (pv["destination"] or "غير مُعدّة", lvl)
+        if lvl == "summary":
+            head += "ملخص: المستخدم والدور والإجراء والفرع والوقت، بدون تفاصيل الأسعار أو العملاء أو قبل/بعد.\n"
+        else:
+            head += "كامل: يشمل التفاصيل وقبل/بعد. لا كلمات سر ولا مفاتيح أبداً.\n"
+        return pv, head + "\nأمثلة مما سيُرسل:\n" + _json.dumps(pv["sample"], ensure_ascii=False, indent=1)[:1800]
 
-        total_est = 0.0
-        lines = ["قائمة طلب مقترحة من التنبؤ الذكي — مسودة للمراجعة قبل الشراء:\n"]
-        for sup, items in by_supplier.items():
-            lines.append("المورد: %s" % sup)
-            for r in items:
-                est = (r["supplier_price"] or 0) * r["suggested_boxes"]
-                total_est += est
-                lines.append(
-                    "  - %s: %d علبة (أولوية %s، ثقة %d%%)%s"
-                    % (r["drug_name"], r["suggested_boxes"], r["urgency"], r["confidence"],
-                       " — تكلفة تقديرية %s" % money(est) if r["supplier_price"] else "")
-                )
-            lines.append("")
-        lines.append("التكلفة التقديرية الإجمالية: %s\n" % money(total_est))
-        lines.append("⚠️ هذه مسودة فقط — راجع الكميات مع المورد قبل تأكيد أي شراء. لا يتم إنشاء فاتورة شراء تلقائياً.")
+    def remote_preview(self):
+        try:
+            pv, txt = self._remote_preview_text()
+        except Exception as e:
+            messagebox.showerror("المتابعة عن بعد", str(e), parent=self)
+            return
+        if not pv["configured"]:
+            txt = "لم يتم إعداد remote_monitor.json بعد، فلن يُرسل شيء.\n\n" + txt
+        messagebox.showinfo("ما الذي سيُرسل", txt, parent=self)
 
-        def add_to_purchase_draft(dlg):
-            self.goto_tab(3)  # build purchases tab if lazy
-            added = 0
-            for r in need:
-                drug = self.db.get_drug(r["drug_id"])
-                if not drug:
-                    continue
-                self.purchase_lines.append({
-                    "drug": drug, "qty_boxes": float(r["suggested_boxes"]),
-                    "buy_price": float(r["supplier_price"] or drug["buy_price"]),
-                    "sell_price": float(drug["sell_price"]),
-                    "batch_no": "AI-%s" % date.today().isoformat(),
-                    "expiry": "2027-12-31",
-                })
-                added += 1
-            self.pur_refresh_table()
-            sups = [s for s in self.db.suppliers() if s["name"] in by_supplier]
-            if sups and hasattr(self, "cb_supplier"):
-                idx = self.cb_supplier.findText(sups[0]["name"])
-                if idx >= 0:
-                    self.cb_supplier.setCurrentIndex(idx)
-            self.db.audit(self.username, "ai_order_draft", "%d lines from AI forecast" % added)
-            dlg.accept()
-            messagebox.showinfo(
-                "تم",
-                "تمت إضافة %d صنف كمسودة فاتورة شراء.\nراجع الكميات والأسعار والتشغيلات والصلاحية ثم اضغط «حفظ فاتورة الشراء»." % added,
-                parent=self,
+    def remote_enable(self):
+        import remote_monitor
+        if remote_monitor.load_config() is None:
+            messagebox.showerror("المتابعة عن بعد", "ملف remote_monitor.json غير موجود أو ناقص.", parent=self)
+            return
+        _pv, txt = self._remote_preview_text()
+        if not messagebox.askyesno("تفعيل المتابعة عن بعد", txt + "\n\nتفعيل الإرسال التلقائي من الآن؟", parent=self):
+            return
+        remote_monitor.enable(self.db, self.cb_remote_level.currentText() or "summary")
+        self.remote_refresh()
+
+    def remote_disable(self):
+        import remote_monitor
+        remote_monitor.disable(self.db)
+        self.remote_refresh()
+
+    def system_log_refresh(self):
+        if not hasattr(self, "txt_syslog"):
+            return
+        rows = self.db.system_log_query(level=self.cb_sys_level.currentText().strip(), limit=200)
+        self._sys_rows = rows
+        self.txt_syslog.clear()
+        for r in rows:
+            txt = "%s | %s | %s/%s | %s%s" % (
+                r["created_at"], r["level"], r["component"], r["event"], r["message"],
+                (" | " + r["detail"].strip().splitlines()[-1][:200]) if r["detail"].strip() else "",
             )
+            self.txt_syslog.addItem(QListWidgetItem(txt))
+        if not rows:
+            self.txt_syslog.addItem(QListWidgetItem("لا توجد أحداث نظام بعد."))
 
-        messagebox.TextViewerDialog(
-            self, "قائمة الطلب المقترحة — مسودة (لم تُحفظ بعد)", "\n".join(lines),
-            width=740, height=500,
-            extra_buttons=[("➕ إضافة القائمة كمسودة فاتورة شراء (للمراجعة)", add_to_purchase_draft, True)],
-        ).exec()
-
-    def ai_export_reorder_csv(self):
-        if not getattr(self, "ai_visible", None):
-            messagebox.showinfo("تنبيه", "حدّث التنبؤ أولاً", parent=self)
+    def export_log_csv(self, kind):
+        if not self.is_admin:
+            messagebox.showerror("صلاحيات", "تصدير السجلات للمدير فقط", parent=self)
             return
-        rows = [
-            (
-                r["drug_name"], "%.1f" % r["stock_boxes"], "%.2f" % r["daily_rate"],
-                "%.0f" % r["forecast_total"], "%.0f" % r["reorder_point"],
-                r["suggested_boxes"], r["supplier_name"], r["urgency"], "%d%%" % r["confidence"],
+        path = messagebox.get_save_filename(
+            parent=self, initialfile="system_log.csv" if kind == "system" else "activity_log.csv",
+            filetypes=[("CSV", "*.csv")],
+        )
+        if not path:
+            return
+        try:
+            n = self.db.export_logs_csv(path, kind)
+        except Exception as e:
+            messagebox.showerror("خطأ", "تعذر التصدير: %s" % e, parent=self)
+            return
+        self.db.audit(self.username, "export_log", "%s: %d rows" % (kind, n), entity="log")
+        messagebox.showinfo("تم", "تم تصدير %d سطر" % n, parent=self)
+
+    def audit_refresh(self):
+        if not hasattr(self, "txt_audit"):
+            return
+        try:
+            actions = self.db.audit_actions()
+            cur_a = self.cb_audit_action.currentText()
+            self.cb_audit_action.clear()
+            self.cb_audit_action.addItems([""] + actions)
+            if cur_a in actions:
+                self.cb_audit_action.setCurrentText(cur_a)
+            users = sorted({a["user"] for a in self.db.audit_list(5000) if a["user"]})
+            cur_u = self.cb_audit_user.currentText()
+            self.cb_audit_user.clear()
+            self.cb_audit_user.addItems([""] + users)
+            if cur_u in users:
+                self.cb_audit_user.setCurrentText(cur_u)
+        except Exception:
+            pass
+        text = self.e_audit_filter.text().strip()
+        action = self.cb_audit_action.currentText().strip()
+        user = self.cb_audit_user.currentText().strip()
+        rows = self.db.audit_query(text=text, action=action, user=user, limit=200)
+        _bn = {b["id"]: b["name"] for b in self.db.list_branches()}
+        self._audit_rows = rows
+        self.txt_audit.clear()
+        for a in rows:
+            line = "%s | %s%s | %s | %s | %s" % (
+                a["created_at"], a["user"], (" (%s)" % a["role"]) if a.get("role") else "",
+                a.get("source") or "-", a["action"], a["details"],
             )
-            for r in self.ai_visible
-        ]
-        self._export_csv(
-            "ai_reorder_%s.csv" % date.today().isoformat(),
-            ["drug", "stock_boxes", "daily_rate", "forecast_30d", "reorder_point", "suggested_boxes", "cheapest_supplier", "urgency", "confidence_pct"],
-            rows,
+            if a.get("branch_id") is not None:
+                line += " | فرع: %s" % _bn.get(a["branch_id"], a["branch_id"])
+            if a.get("shift_id") is not None:
+                line += " | وردية #%s" % a["shift_id"]
+            if a.get("before_json") or a.get("after_json"):
+                line += " | قبل: %s → بعد: %s" % (a.get("before_json") or "-", a.get("after_json") or "-")
+            self.txt_audit.addItem(QListWidgetItem(line))
+        total = self.db.audit_count()
+        filters_on = bool(text or action or user)
+        self.lbl_audit_count.setText(
+            "يظهر %d%s من إجمالي %d حدث — يُحتفظ بالسجل سنتين." % (len(rows), " (مفلترة)" if filters_on else " (الأحدث)", total)
         )
