@@ -47,7 +47,7 @@ from qfluentwidgets import (
     TitleLabel,
 )
 
-from app_helpers import BASE, ar_date, money, qr_url_with_pin
+from app_helpers import BASE, ar_date, ar_datetime, money, qr_url_with_pin
 from database import DB
 import ui_dialogs as messagebox
 import ui_theme
@@ -382,7 +382,7 @@ class SystemTabsMixin:
                 ui_theme.set_table_rows(
                     self.tree_mobile,
                     [
-                        (s["invoice_no"], s["date"], s["cashier"], s.get("customer_name", "") or "عميل نقدي", money(s["total"]), s["payment_method"])
+                        (s["invoice_no"], ar_date(s["date"]), s["cashier"], s.get("customer_name", "") or "عميل نقدي", money(s["total"]), s["payment_method"])
                         for s in self.mobile_rows
                     ],
                 )
@@ -498,8 +498,8 @@ class SystemTabsMixin:
         try:
             if not hasattr(self, "lbl_qr_status"):
                 return
-            now = datetime.now().strftime("%H:%M:%S")
-            self.lbl_qr_status.setText(("🟢 QR حي — %s" if running else "🔴 QR متوقف — %s") % now)
+            now = datetime.now().strftime("%H:%M")  # v6.57: ساعة ودقيقة، زي باقي الشاشات
+            self.lbl_qr_status.setText(("QR حي — %s" if running else "QR متوقف — %s") % now)
         except Exception:
             pass
 
@@ -1051,8 +1051,8 @@ class SystemTabsMixin:
         rows = self.db.phone_invoices(limit=50)
         lines = ["فواتير الهاتف (الأحدث أولاً — %d فاتورة):\n" % len(rows)]
         for s in rows:
-            done = "🖨️ مطبوعة %s" % s["printed_at"] if s.get("printed_at") else "⏳ بانتظار الطباعة"
-            lines.append("- %s | %s | %s | %s | %s" % (s["invoice_no"], s["date"], money(s["total"]), s["payment_method"], done))
+            done = "مطبوعة %s" % ar_datetime(s["printed_at"]) if s.get("printed_at") else "بانتظار الطباعة"
+            lines.append("- %s | %s | %s | %s | %s" % (s["invoice_no"], ar_date(s["date"]), money(s["total"]), s["payment_method"], done))
         if not rows:
             lines.append("لا توجد فواتير من الهاتف بعد.")
         messagebox.TextViewerDialog(self, "كل فواتير الهاتف", "\n".join(lines), width=760).exec()
@@ -2169,7 +2169,7 @@ class SystemTabsMixin:
         self.txt_audit.clear()
         for a in rows:
             line = "%s | %s%s | %s | %s | %s" % (
-                a["created_at"], a["user"], (" (%s)" % a["role"]) if a.get("role") else "",
+                ar_datetime(a["created_at"]), a["user"], (" (%s)" % a["role"]) if a.get("role") else "",
                 a.get("source") or "-", a["action"], a["details"],
             )
             if a.get("branch_id") is not None:
