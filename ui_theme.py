@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QTextEdit,
     QAbstractItemView,
+    QComboBox,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -836,7 +837,9 @@ def configure_table(table: TableWidget, headers, widths=None, stretch_cols=None,
     table.setHorizontalHeaderLabels(list(headers))
     table.setBorderVisible(True)
     table.setBorderRadius(8)
-    table.setWordWrap(False)
+    # v6.45: a cell shows its whole text, wrapping onto a second line, instead
+    # of hiding the rest behind "...". Numbers still elide as a last resort.
+    table.setWordWrap(True)
     table.setTextElideMode(Qt.ElideRight)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -904,20 +907,16 @@ def _fit_table_columns(table):
         floor = int(floors.get(c, 0))
         # the first stretching column is the drug name: it needs real room, the
         # rest can live at a legible minimum (numbers keep their content floor)
-        base = 168 if (stretch and c == stretch[0]) else 78
+        base = 150 if (stretch and c == stretch[0]) else 66
         mins.append(max(base, floor))
 
-    # Excel-style behaviour: if the content genuinely needs more width than the
-    # table has, keep the content widths and show a horizontal scrollbar instead
-    # of clipping every cell.
-    natural = getattr(table, "_fit_natural", None) or {}
-    natural_ws = [max(mins[c], int(natural.get(c, 0))) for c in range(n)]
-    # never below the minimum, whatever branch runs next
+    # v6.45: text wraps, so the table always fits the width it has. A
+    # horizontal scrollbar in a right-to-left table hides the first column,
+    # which is the one the cashier reads. The table only scrolls when even the
+    # numeric columns' own width does not fit.
     ws = [max(ws[c], mins[c]) if ws[c] else mins[c] for c in range(n)]
     total = sum(ws)
-    if sum(natural_ws) > target * 1.02:
-        ws = natural_ws
-    elif sum(mins) >= target:
+    if sum(mins) >= target:
         ws = list(mins)
     elif total <= target:
         extra = target - total
@@ -947,7 +946,11 @@ def _fit_table_columns(table):
 
     # The drug-name column is what the cashier reads: give it the room it needs
     # by taking it from the spare columns first, then from any leftover width.
-    if stretch:
+    natural = getattr(table, "_fit_natural", None) or {}
+    squeezed = [c for c in range(n)
+                if c != (stretch[0] if stretch else -1)
+                and ws[c] < min(int(natural.get(c, 0)), 200)]
+    if stretch and not squeezed:
         name_col = stretch[0]
         want = min(240, max(mins[name_col], 220))
         for c in sorted(range(n), key=lambda c: -ws[c]):
@@ -1093,6 +1096,160 @@ def set_table_rows(table: TableWidget, rows_values, row_styles=None):
             _fit_table_columns(table)
         except Exception:
             pass
+        # v6.45: rows grow to show wrapped text (never more than two lines)
+        try:
+            _cap_row_heights(table)
+        except Exception:
+            pass
+
+
+def _cap_row_heights(table, max_height=66):
+    """Grow rows so wrapped text is fully visible, but never past three lines.
+
+    Called after the rows change: a long drug name wraps instead of being cut,
+    and a table of short rows keeps its compact height.
+    """
+    try:
+        rows = table.rowCount()
+    except Exception:
+        return
+    if rows == 0:
+        return
+    vh = table.verticalHeader()
+    if rows > 250:
+        # too many rows to measure: keep the compact fixed height
+        try:
+            vh.setSectionResizeMode(QHeaderView.Fixed)
+            vh.setDefaultSectionSize(34)
+        except Exception:
+            pass
+        return
+    try:
+        vh.setSectionResizeMode(QHeaderView.Interactive)
+    except Exception:
+        pass
+    try:
+        table.resizeRowsToContents()
+    except Exception:
+        return
+    for r in range(rows):
+        h = table.rowHeight(r)
+        if h > max_height:
+            table.setRowHeight(r, max_height)
+        elif h < 30:
+            table.setRowHeight(r, 30)
+
+
+def _plain_text(text):
+    """Text without the small HTML some labels carry, for a tooltip."""
+    try:
+        s = re.sub(r"<[^>]+>", "", str(text or ""))
+        return s.replace("&nbsp;", " ").strip()
+    except Exception:
+        return str(text or "")
+
+
+class _FieldTipFilter(QObject):
+    """Keeps a field's tooltip equal to its full value as it changes/resizes."""
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Resize, QEvent.FocusIn, QEvent.Enter):
+            try:
+                _refresh_field_tip(obj)
+            except Exception:
+                pass
+        return False
+
+
+def _refresh_field_tip(widget):
+    text = ""
+    if isinstance(widget, QLineEdit):
+        text = widget.text() or widget.placeholderText() or ""
+    elif isinstance(widget, QLabel):
+        text = _plain_text(widget.text())
+    if not text:
+        return
+    if widget.toolTip() != text:
+        widget.setToolTip(text)
+
+
+def _fit_combo(cb, fm):
+    """A combo shows its longest entry in the popup and its value in a tooltip."""
+    try:
+        items = [cb.itemText(i) for i in range(cb.count())]
+    except Exception:
+        items = []
+    longest = max(items, key=len) if items else ""
+    if longest and fm is not None:
+        need = fm.horizontalAdvance(longest) + 48
+        view = getattr(cb, "view", None)
+        if callable(view):
+            try:
+                v = view()
+                if v is not None:
+                    v.setMinimumWidth(min(760, max(cb.width(), need)))
+            except Exception:
+                pass
+    try:
+        if not getattr(cb, "_fit_tip_wired", False):
+            cb.currentTextChanged.connect(lambda t, c=cb: c.setToolTip(t or ""))
+            cb._fit_tip_wired = True
+        cb.setToolTip(cb.currentText() or "")
+    except Exception:
+        pass
+
+
+def install_text_fit(root):
+    """Make sure no field hides its own text (v6.45).
+
+    Labels wrap onto a second line instead of clipping, every input and combo
+    keeps a tooltip with its full value, and a combo's popup is wide enough for
+    its longest entry. Safe to call more than once on the same tree.
+    """
+    if root is None:
+        return
+    try:
+        widgets = [root] + list(root.findChildren(QWidget))
+    except Exception:
+        return
+    try:
+        fm = QFontMetrics(qfont(10))
+    except Exception:
+        fm = None
+    for w in widgets:
+        try:
+            if isinstance(w, QLabel):
+                txt = w.text() or ""
+                if not txt:
+                    continue
+                plain = _plain_text(txt)
+                if not w.wordWrap() and len(plain) > 22:
+                    w.setWordWrap(True)
+                # a wrapped label still needs the height for its second line,
+                # otherwise Qt clips the wrapped text instead of showing it
+                if w.wordWrap() and len(plain) > 60:
+                    try:
+                        need = w.fontMetrics().height() * 2 + 6
+                        if w.minimumHeight() < need:
+                            w.setMinimumHeight(need)
+                    except Exception:
+                        pass
+                w.setToolTip(plain)
+            elif isinstance(w, QLineEdit):
+                if not getattr(w, "_fit_tip_wired", False):
+                    flt = _FieldTipFilter(w)
+                    w._fit_tip_filter = flt
+                    w.installEventFilter(flt)
+                    w._fit_tip_wired = True
+                _refresh_field_tip(w)
+            elif isinstance(w, QComboBox):
+                _fit_combo(w, fm)
+            else:
+                # qfluentwidgets' ComboBox is a button, not a QComboBox
+                if hasattr(w, "itemText") and hasattr(w, "currentText"):
+                    _fit_combo(w, fm)
+        except Exception:
+            continue
 
 
 def selected_row_index(table: TableWidget):
@@ -1293,6 +1450,8 @@ def apply_auto_direction(root):
             apply_text_direction(child)
     except Exception:
         pass
+    # v6.45: the same pass makes sure every field can show its own text
+    install_text_fit(root)
 
 
 class _BidiFilter(QObject):
@@ -1493,6 +1652,63 @@ def save_main_window_geometry(win, db):
         pass
 
 
+def _wrap_dialog_content(dlg):
+    """Put a dialog's content inside a scroll area (v6.45).
+
+    A dialog whose content insists on 900px on an 800px screen used to grow
+    past the screen edge and clip its own text. Inside a scroll area it always
+    opens at the screen's size and the rest is one scroll away.
+    """
+    if getattr(dlg, "_fit_scrolled", False):
+        return False
+    lay = dlg.layout()
+    if lay is None:
+        return False
+    try:
+        inner = QWidget(dlg)
+        inner.setObjectName("fitScrollInner")
+        inner.setMinimumSize(0, 0)
+        inner.setLayout(lay)
+        area = SmoothScrollArea(dlg)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        # text wraps inside the dialog, so a horizontal scrollbar would only
+        # push the content sideways and cut its left edge
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setWidget(inner)
+        outer = QVBoxLayout(dlg)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(area)
+        dlg._fit_scrolled = True
+        dlg._fit_scroll_area = area
+        return True
+    except Exception:
+        return False
+
+
+class _DialogScreenFit(QObject):
+    """Clamp a dialog to the screen every time it is shown (v6.45).
+
+    A dialog whose sizeHint is wider than the display used to open past the
+    screen edge, so its right-hand text sat outside the screen. Qt applies the
+    sizeHint on show, so the clamp has to happen at that moment.
+    """
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Show:
+            try:
+                avail = _screen_available(obj)
+                if avail is not None:
+                    w = min(obj.width(), max(360, avail.width() - 40))
+                    h = min(obj.height(), max(280, avail.height() - 60))
+                    if (w, h) != (obj.width(), obj.height()):
+                        obj.resize(w, h)
+            except Exception:
+                pass
+        return False
+
+
 def fit_dialog_widget(dlg, w, h):
     """Size and center a Qt dialog cleanly within the available screen."""
     avail = _screen_available(dlg)
@@ -1504,3 +1720,27 @@ def fit_dialog_widget(dlg, w, h):
     if avail:
         dlg.move(avail.x() + max(0, (sw - w) // 2), avail.y() + max(0, (sh - h) // 2))
     apply_win11_window_style(dlg)
+    if not getattr(dlg, "_fit_screen_filter", False):
+        flt = _DialogScreenFit(dlg)
+        dlg._fit_screen_filter = flt
+        dlg.installEventFilter(flt)
+
+    def _recheck():
+        """After the dialog is built: fit its text, and never let it outgrow the
+        screen (v6.45)."""
+        try:
+            avail2 = _screen_available(dlg) or avail
+            sw2 = avail2.width() if avail2 else sw
+            sh2 = avail2.height() if avail2 else sh
+            hint = dlg.minimumSizeHint()
+            if hint.width() > sw2 - 40 or hint.height() > sh2 - 60:
+                if _wrap_dialog_content(dlg):
+                    # inside a scroll area the content no longer dictates the
+                    # dialog's size, so cap it to the screen and shrink it now
+                    dlg.setMaximumSize(max(360, sw2 - 40), max(280, sh2 - 60))
+                    dlg.resize(min(w, max(360, sw2 - 60)), min(h, max(280, sh2 - 90)))
+            install_text_fit(dlg)
+        except Exception:
+            pass
+
+    QTimer.singleShot(0, _recheck)
