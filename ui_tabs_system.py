@@ -1098,6 +1098,21 @@ class SystemTabsMixin:
         _erow.addStretch(1)
         l_ph.addLayout(_erow)
         l_ph.addWidget(CaptionLabel("افتراضي 90 (3 شهور) و180 (6 شهور) — التنبيه عرض فقط، مفيش أي شطب تلقائي لأي كمية."))
+        # v6.63: إعدادات الائتمان — حد افتراضي للعميل الجديد وأيام التأخير.
+        # الاتنين لكل صيدلية على حدة، والافتراضي 0 = مفيش حد.
+        l_ph.addWidget(CaptionLabel("الائتمان — حد افتراضي للعميل الجديد (ج.م) / أيام التأخير:"))
+        _crow = QHBoxLayout()
+        self.e_credit_limit = LineEdit()
+        self.e_credit_limit.setText(str(self.db.get_setting("credit_default_limit", "0") or "0"))
+        self.e_credit_limit.setFixedWidth(110)
+        self.e_credit_warn = LineEdit()
+        self.e_credit_warn.setText(str(self.db.get_setting("credit_warn_days", "30") or "30"))
+        self.e_credit_warn.setFixedWidth(90)
+        _crow.addWidget(self.e_credit_limit)
+        _crow.addWidget(self.e_credit_warn)
+        _crow.addStretch(1)
+        l_ph.addLayout(_crow)
+        l_ph.addWidget(CaptionLabel("0 = مفيش حد افتراضي (كل عميل بحدّه). الحد بيتطبق على العميل الجديد بس — العملاء الحاليين بحدّهم زي ما هو، ومفيش أي شطب تلقائي لأي دين."))
         b_ph = PrimaryPushButton("حفظ اسم وتليفون الصيدلية")
         b_ph.clicked.connect(self.save_pharmacy_name)
         l_ph.addWidget(b_ph, 0, Qt.AlignLeft)
@@ -1445,9 +1460,20 @@ class SystemTabsMixin:
             far = near
         self.db.set_setting("expiry_near_days", near)
         self.db.set_setting("expiry_far_days", far)
+        # v6.63: إعدادات الائتمان — مبلغ غير سالب وأيام أكبر من صفر
+        try:
+            c_limit = float(self.e_credit_limit.text().strip() or "0")
+            c_warn = int(self.e_credit_warn.text().strip() or "30")
+            if c_limit < 0 or c_warn <= 0:
+                raise ValueError
+        except Exception:
+            messagebox.showerror("خطأ", "حد الائتمان لازم يكون صفر أو أكبر، وأيام التأخير عدد صحيح أكبر من صفر", parent=self)
+            return
+        self.db.set_setting("credit_default_limit", "%.2f" % c_limit)
+        self.db.set_setting("credit_warn_days", c_warn)
         self.db.conn.commit()
         self.update_topbar()
-        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية وعتبات تنبيه الصلاحية", parent=self)
+        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية وعتبات الصلاحية وإعدادات الائتمان", parent=self)
 
     def save_printer_settings(self):
         if receipt_printer is None:
