@@ -7,7 +7,7 @@ Core tabs mixin (PySide6-Fluent-Widgets):
   - Tab 3: Purchases & Suppliers (المشتريات والموردين)
   - Tab 4: Customers (العملاء)
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import sqlite3
 import time as _t
 
@@ -213,7 +213,9 @@ class CoreTabsMixin:
             r = self.db.report_daily()
             low = self.db.low_stock(limit=8)
             low_count = self.db.low_stock_count()
-            exp30 = self.db.near_expiry(30)
+            # v6.62: تنبيه الصلاحية على درجتين (3 و6 شهور) — عتبات لكل صيدلية
+            _exp = self.db.expiry_report()
+            exp30 = _exp["expired"] + _exp["near"]
             _rows, _tc, ts = self.db.report_inventory_value()
             self._kick_dash_ai()
             crit_text = str(getattr(self, "_dash_crit_count", "…"))
@@ -234,7 +236,8 @@ class CoreTabsMixin:
                 "cash": "رصيد أول المدة يظهر في الخزنة",
                 "invoices": "فواتير مسجلة اليوم",
                 "low": "أقل من الحد الأدنى — راجع المخزون",
-                "expiry": "تنتهي خلال 30 يوم — راجع التشغيلات",
+                "expiry": "منتهية أو تنتهي خلال %d يوم  •  و%d أخرى خلال %d يوم" % (
+                    _exp["near_days"], len(_exp["far"]), _exp["far_days"]),
                 "critical": "مخزون يكفي 3 أيام أو أقل",
                 "inv_value": "عدد الأصناف: %d" % len(_rows),
             }
@@ -256,9 +259,15 @@ class CoreTabsMixin:
             for d in low[:8]:
                 al_rows.append(("نقص مخزون", d["trade_en"], "المخزون %.1f علبة — الحد الأدنى %s" % (d.get("stock_boxes", 0), d["min_stock"])))
                 al_styles.append((p["danger"], p["danger_bg"]))
-            for b in exp30[:8]:
+            for b in _exp["expired"][:4]:
+                al_rows.append(("منتهي", b["trade_en"], "تشغيلة %s انتهت %s — اعزلها" % (b["batch_no"], b["expiry"])))
+                al_styles.append((p["danger"], p["danger_bg"]))
+            for b in _exp["near"][:6]:
                 al_rows.append(("قرب انتهاء", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], b["expiry"])))
                 al_styles.append((p["warning"], p["warning_bg"]))
+            for b in _exp["far"][:4]:
+                al_rows.append(("صلاحية", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], b["expiry"])))
+                al_styles.append((p["info"], p["info_bg"] if p.get("info_bg") else None))
             if not al_rows:
                 al_rows.append(("", "لا توجد تنبيهات", "كل شيء تحت السيطرة"))
                 al_styles.append((p["success"], p["success_bg"]))
@@ -1716,19 +1725,60 @@ class CoreTabsMixin:
             lines.append("لا توجد نواقص حالياً")
         messagebox.TextViewerDialog(self, "قائمة النواقص", "\n".join(lines)).exec()
 
+    def _expiry_rows(self, bands):
+        """صفوف الطباعة للصلاحية: الصنف، التشغيلة، الانتهاء، الكمية، الحالة."""
+        out = []
+        for key, label in (("expired", "منتهية"), ("near", "قريبة"), ("far", "بعيدة")):
+            for b in bands[key]:
+                out.append((b["trade_en"], b.get("batch_no") or "", b.get("expiry") or "",
+                            b.get("qty_units") or 0, label))
+        return out
+
+    def _expiry_print(self, title, rows):
+        header = ("الصنف", "التشغيلة", "الانتهاء", "الكمية (وحدة)", "الحالة")
+        totals = [("عدد التشغيلات", len(rows))]
+        self._choose_print_variant(title, header, rows, totals)
+
     def show_expiry(self):
-        rows = self.db.near_expiry(90)
-        n_exp = sum(1 for b in rows if (b["expiry"] or "") < date.today().isoformat())
-        lines = ["أصناف تقترب صلاحيتها خلال 90 يوم (%d تشغيلة، منها %d منتهية):\n" % (len(rows), n_exp)]
-        for b in rows:
-            expired = (b["expiry"] or "") < date.today().isoformat()
-            lines.append("- %s — تشغيلة %s تنتهي %s، الكمية %s وحدة%s" % (
-                b["trade_en"], b["batch_no"], b["expiry"], b["qty_units"],
-                "  منتهية — اعزلها ولا تبعها" if expired else "",
-            ))
-        if not rows:
-            lines.append("لا توجد أصناف قريبة الانتهاء")
-        messagebox.TextViewerDialog(self, "قرب انتهاء الصلاحية (90 يوم)", "\n".join(lines), width=760).exec()
+        """v6.62: تنبيهات الصلاحية — منتهية / خلال 3 شهور / خلال 6 شهور، وطباعة القائمة."""
+        bands = self.db.expiry_report()
+        near_d, far_d = bands["near_days"], bands["far_days"]
+        lines = [
+            "الصلاحية — منتهية: %d تشغيلة  •  تنتهي خلال %d يوم: %d  •  خلال %d يوم: %d\n" % (
+                len(bands["expired"]), near_d, len(bands["near"]), far_d, len(bands["far"])),
+        ]
+        for key, title in (("expired", "منتهية — اعزلها ولا تبعها"),
+                           ("near", "تنتهي خلال %d يوم" % near_d),
+                           ("far", "تنتهي بين %d و%d يوم" % (near_d, far_d))):
+            if not bands[key]:
+                continue
+            lines.append("\n%s (%d):" % (title, len(bands[key])))
+            for b in bands[key][:40]:
+                lines.append("- %s — تشغيلة %s تنتهي %s، الكمية %s وحدة" % (
+                    b["trade_en"], b["batch_no"], b["expiry"], b["qty_units"]))
+            if len(bands[key]) > 40:
+                lines.append("… و%d أخرى — استخدم الطباعة للقائمة الكاملة." % (len(bands[key]) - 40))
+        if not (bands["expired"] or bands["near"] or bands["far"]):
+            lines.append("\nلا توجد أصناف قريبة الانتهاء")
+
+        def _print_all():
+            self._expiry_print("تنبيهات الصلاحية", self._expiry_rows(bands))
+
+        def _print_week():
+            today = date.today()
+            week = (today + timedelta(days=7)).isoformat()
+            rows = [r for r in self._expiry_rows(bands)
+                    if r[2] and (r[2] < today.isoformat() or r[2] <= week)]
+            if not rows:
+                messagebox.showinfo("تنبيه", "لا يوجد شيء ينتهي هذا الأسبوع", parent=self)
+                return
+            self._expiry_print("قائمة صلاحية الأسبوع", rows)
+
+        messagebox.TextViewerDialog(
+            self, "تنبيهات الصلاحية", "\n".join(lines), width=780,
+            extra_buttons=[("طباعة كل القائمة", _print_all, False),
+                           ("طباعة قائمة الأسبوع", _print_week, True)],
+        ).exec()
 
     def export_drugs(self):
         path = messagebox.get_save_filename(parent=self, initialfile="drugs_export.csv", filetypes=[("CSV", "*.csv")])

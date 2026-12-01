@@ -2405,6 +2405,42 @@ class DB:
         except Exception:
             return len(self.low_stock())
 
+    def expiry_alert_days(self):
+        """v6.62: عتبات تنبيه الصلاحية — إعداد لكل صيدلية (3 و6 شهور افتراضياً)."""
+        def _days(key, default):
+            try:
+                v = int(float(self.get_setting(key, "") or default))
+                return v if v > 0 else default
+            except Exception:
+                return default
+        near = _days("expiry_near_days", 90)
+        far = _days("expiry_far_days", 180)
+        if far < near:
+            far = near
+        return near, far
+
+    def expiry_report(self, near_days=None, far_days=None):
+        """v6.62: الصلاحية على ثلاث درجات — منتهية، قريبة (حتى near)، وبعيدة (حتى far).
+        قراءة فقط: مفيش أي خصم أو شطب تلقائي لأي كمية."""
+        if near_days is None or far_days is None:
+            _n, _f = self.expiry_alert_days()
+            near_days = near_days if near_days is not None else _n
+            far_days = far_days if far_days is not None else _f
+        today = date.today().isoformat()
+        near_limit = (date.today() + timedelta(days=int(near_days))).isoformat()
+        out = {"expired": [], "near": [], "far": [], "near_days": int(near_days), "far_days": int(far_days)}
+        for b in self.near_expiry(int(far_days)):
+            exp = (b.get("expiry") or "")
+            if not exp:
+                continue
+            if exp < today:
+                out["expired"].append(b)
+            elif exp <= near_limit:
+                out["near"].append(b)
+            else:
+                out["far"].append(b)
+        return out
+
     def near_expiry(self, days=90):
         limit = (date.today() + timedelta(days=days)).isoformat()
         rows = self.conn.execute(
