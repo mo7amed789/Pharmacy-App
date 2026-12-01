@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.57 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.58 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -281,7 +281,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # prevent the double-reversal that would mirror the entire bar.
         self.topbar.setLayoutDirection(Qt.LeftToRight)
 
-        brand = StrongBodyLabel("💊 صيدلية المؤسسة")
+        brand = StrongBodyLabel("صيدلية المؤسسة")
         brand.setStyleSheet(f"color: {self.pal['text']};")
         self._lbl_brand = brand
         lay.addWidget(brand)
@@ -378,7 +378,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
             lay.addWidget(self.cb_branch)
         else:
             name = next((b["name"] for b in branches if b["id"] == self.db.scope_branch), "بدون فرع")
-            lay.addWidget(BodyLabel("🏬 " + name))
+            lay.addWidget(BodyLabel(name))
 
     def _on_branch_selected(self, _idx=0):
         label = self.cb_branch.currentText()
@@ -428,12 +428,12 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
             # v6.48: الاسم كان مطبوع مرتين (براند + ليبل) لو هو الاسم الافتراضي
             default_name = "صيدلية المؤسسة"
             self.lbl_top_pharmacy.setText("" if name == default_name else "|  %s" % name)
-            self.lbl_top_user.setText("👤 %s (%s)" % (self.username, "مدير" if self.is_admin else "موظف"))
+            self.lbl_top_user.setText("%s (%s)" % (self.username, "مدير" if self.is_admin else "موظف"))
             if getattr(self, "current_shift", None):
-                self.lbl_top_shift.setText("🟢 وردية #%d مفتوحة" % self.current_shift["id"])
+                self.lbl_top_shift.setText("وردية #%d مفتوحة" % self.current_shift["id"])
                 self.lbl_top_shift.setStyleSheet(f"color: {self.pal['success']};")
             else:
-                self.lbl_top_shift.setText("🔴 لا توجد وردية مفتوحة")
+                self.lbl_top_shift.setText("لا توجد وردية مفتوحة")
                 self.lbl_top_shift.setStyleSheet(f"color: {self.pal['warning']};")
         except Exception:
             pass
@@ -635,7 +635,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_built[idx] = True
         page = self._tab_widgets[idx]
         builder(page)
-        # v6.57: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
+        # v6.58: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
         # فمفيش مربعات فاضية على ويندوز.
         try:
             import ui_icons
@@ -830,7 +830,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
     def _live_update_status_label(self):
         if not hasattr(self, "lbl_live_update"):
             return
-        now = datetime.now().strftime("%H:%M")  # v6.57: ساعة ودقيقة، زي باقي الشاشات
+        now = datetime.now().strftime("%H:%M")  # v6.58: ساعة ودقيقة، زي باقي الشاشات
         if self._live_last_ok:
             self.lbl_live_update.setText("متصل — آخر تحديث: %s (كل 3 ثوانٍ)" % now)
         else:
