@@ -1416,7 +1416,7 @@ class DrugSearchTableWidget(TableWidget):
     COLS = ("name", "ar", "strength", "form", "box", "strip", "pill", "stock")
     # v6.37: the currency moved into the headers so the cell holds the whole
     # amount instead of being elided to "1,234.… ج.م" in a 90px column.
-    HEADS = ("الدواء", "عربي", "التركيز", "الشكل",
+    HEADS = ("الصنف", "عربي", "التركيز", "الشكل",
              "سعر العلبة (ج.م)", "سعر الشريط (ج.م)", "سعر الحبة (ج.م)", "المخزون (علبة)")
     WIDTHS = (165, 115, 85, 85, 110, 110, 110, 95)   # fallback, see widths()
 

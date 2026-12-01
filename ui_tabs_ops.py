@@ -104,7 +104,7 @@ class OpsTabsMixin:
         b_show.clicked.connect(self.reports_refresh)
         b_all = PushButton("📋 كل الفواتير")
         b_all.clicked.connect(self.show_all_invoices)
-        b_ret = PushButton("إرجاع فاتورة (مرتجع)")
+        b_ret = PushButton("مرتجع بيع")
         b_ret.setStyleSheet(f"color: {self.pal['danger']}; font-weight: bold;")
         b_ret.clicked.connect(self.return_sale_dialog)
         top.addWidget(b_show)
@@ -136,7 +136,7 @@ class OpsTabsMixin:
         bl.setContentsMargins(12, 12, 12, 12)
         bl.addWidget(StrongBodyLabel("أكثر الأصناف مبيعاً:"))
         self.tree_best = TableWidget()
-        ui_theme.configure_table(self.tree_best, ("الدواء", "الكمية المباعة (وحدة)", "الإجمالي"), (320, 160, 180), stretch_cols=(0,), min_height=240)
+        ui_theme.configure_table(self.tree_best, ("الصنف", "الكمية المباعة (وحدة)", "الإجمالي"), (320, 160, 180), stretch_cols=(0,), min_height=240)
         bl.addWidget(self.tree_best)
         tab.addWidget(best_card, 1)
 
@@ -699,7 +699,7 @@ class OpsTabsMixin:
         lay.addWidget(lbl_i)
 
         tree = TableWidget()
-        ui_theme.configure_table(tree, ("الدواء", "الوحدة", "الكمية", "السعر", "الإجمالي"), (230, 90, 90, 120, 130), stretch_cols=(0,), min_height=220)
+        ui_theme.configure_table(tree, ("الصنف", "الوحدة", "الكمية", "السعر", "الإجمالي"), (230, 90, 90, 120, 130), stretch_cols=(0,), min_height=220)
         ui_theme.set_table_rows(
             tree,
             [
@@ -827,7 +827,7 @@ class OpsTabsMixin:
             lay.addWidget(le)
 
         tree = TableWidget()
-        ui_theme.configure_table(tree, ("الدواء", "الوحدة", "الكمية", "السعر", "الخصم", "الإجمالي"), (260, 80, 85, 115, 100, 125), stretch_cols=(0,), min_height=220)
+        ui_theme.configure_table(tree, ("الصنف", "الوحدة", "الكمية", "السعر", "الخصم", "الإجمالي"), (260, 80, 85, 115, 100, 125), stretch_cols=(0,), min_height=220)
         lay.addWidget(tree, 1)
 
         row_btns = QHBoxLayout()
@@ -989,7 +989,7 @@ class OpsTabsMixin:
                 res = self.db.search_drugs(code, limit=1)
                 drug = res[0] if res else None
             if not drug:
-                messagebox.showerror("خطأ", "الدواء غير موجود — جرّب الباركود أو الاسم", parent=win)
+                messagebox.showerror("خطأ", "الصنف غير موجود — جرّب الباركود أو الاسم", parent=win)
                 return
             try:
                 q = float(e_qty.text() or "1")
@@ -1239,7 +1239,7 @@ class OpsTabsMixin:
             return
         self._export_xlsx(excel_export.default_name("best_sellers", day), [
             {"name": "الأكثر مبيعاً", "title": "الأكثر مبيعاً — %s" % day,
-             "header": ("الدواء", "الكمية المباعة (وحدة)", "الإجمالي"),
+             "header": ("الصنف", "الكمية المباعة (وحدة)", "الإجمالي"),
              "rows": rows, "widths": (42, 22, 16), "money_cols": (2,)},
         ])
 
@@ -1249,7 +1249,7 @@ class OpsTabsMixin:
                  float(r["sell_value"] or 0)) for r in rows]
         self._export_xlsx(excel_export.default_name("inventory_value"), [
             {"name": "قيمة المخزون", "title": "قيمة المخزون",
-             "header": ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع"),
+             "header": ("الصنف", "الوحدات", "قيمة التكلفة", "قيمة البيع"),
              "rows": data, "widths": (42, 12, 18, 18), "money_cols": (2, 3)},
             {"name": "الإجمالي", "title": "الإجمالي",
              "header": ("البند", "القيمة"),
@@ -1516,7 +1516,7 @@ class OpsTabsMixin:
 
     def print_inventory(self):
         rows, tc, ts = self.db.report_inventory_value()
-        header = ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع")
+        header = ("الصنف", "الوحدات", "قيمة التكلفة", "قيمة البيع")
         data = [(r["trade_en"], r["units"], money(r["cost_value"] or 0), money(r["sell_value"] or 0))
                 for r in rows]
         totals = [("عدد الأصناف", len(rows)), ("الإجمالي بالتكلفة", money(tc)),
@@ -1840,7 +1840,7 @@ class OpsTabsMixin:
         self.tree_ai = TableWidget()
         ui_theme.configure_table(
             self.tree_ai,
-            ("الدواء", "المخزون (علبة)", "مبيعات/يوم (وحدة)", "توقع 30 يوم (وحدة)", "نقطة إعادة الطلب", "الكمية المقترحة (علبة)", "المورد الأرخص", "الأولوية", "الثقة %"),
+            ("الصنف", "المخزون (علبة)", "مبيعات/يوم (وحدة)", "توقع 30 يوم (وحدة)", "نقطة إعادة الطلب", "الكمية المقترحة (علبة)", "المورد الأرخص", "الأولوية", "الثقة %"),
             (200, 105, 115, 115, 110, 125, 140, 85, 75),
             stretch_cols=(0,),
             min_height=220,
@@ -1848,7 +1848,7 @@ class OpsTabsMixin:
         self.tree_ai.itemSelectionChanged.connect(self.ai_show_detail)
         tab.addWidget(self.tree_ai)
 
-        self.lbl_ai_detail = BodyLabel("اختر دواء من القائمة أعلاه لعرض تفاصيل التنبؤ.")
+        self.lbl_ai_detail = BodyLabel("اختر صنفاً من القائمة أعلاه لعرض تفاصيل التنبؤ.")
         self.lbl_ai_detail.setWordWrap(True)
         tab.addWidget(self.lbl_ai_detail)
 
@@ -1862,7 +1862,7 @@ class OpsTabsMixin:
         self.tree_ai_exp = TableWidget()
         ui_theme.configure_table(
             self.tree_ai_exp,
-            ("الدواء", "التشغيلة", "تاريخ الصلاحية", "الكمية (وحدة)", "المتوقع بيعه", "الخسارة المتوقعة (ج.م)", "الاقتراح"),
+            ("الصنف", "التشغيلة", "تاريخ الصلاحية", "الكمية (وحدة)", "المتوقع بيعه", "الخسارة المتوقعة (ج.م)", "الاقتراح"),
             (180, 110, 115, 105, 105, 130, 260),
             stretch_cols=(6,),
             min_height=200,
