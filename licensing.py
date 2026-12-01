@@ -293,3 +293,30 @@ def message_for(state, days_left=None, pharmacy=""):
         "invalid": "مفتاح الترخيص مش مقبول — اتأكد إنه مكتوب صح.",
         "none": "مفيش ترخيص على الجهاز ده.",
     }.get(state, "")
+
+def default_base():
+    """مجلد البرنامج — نفس القاعدة اللي database.py بيستخدمها."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def apply_key(db, text, base=None, pubkey_hex=None, allow_plain_fallback=False):
+    """يتحقّق من المفتاح، يحفظه مشفّر، ويسجّل اسم الصيدلية وتاريخ النهاية.
+
+    بيرجع payload. بيرفع ValueError بجملة عربية لو المفتاح مش مقبول.
+    مفيش أي حجب هنا — الحفظ بس.
+    """
+    payload = verify(text, pubkey_hex)
+    base = base or default_base()
+    save_key(base, text, allow_plain_fallback=allow_plain_fallback)
+    _set(db, SET_PHARMACY, payload.get("pharmacy", ""))
+    _set(db, SET_END, payload.get("end", ""))
+    _set(db, SET_KEY, "")      # مش بنسيب نسخة نصية في قاعدة البيانات
+    try:
+        db.audit(db.actor or "", "licence_saved",
+                 "%s (%s -> %s)" % (payload.get("pharmacy", ""),
+                                    payload.get("start", ""), payload.get("end", "")))
+    except Exception:
+        pass
+    return payload

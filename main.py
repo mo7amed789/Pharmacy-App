@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.91 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.92 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1104,6 +1104,14 @@ def main():
             return
 
     _startup_log("app start: database ok")
+    # v6.92: الترخيص — بداية التجربة وعلامة أعلى تاريخ شافه البرنامج.
+    # مفيش أي حجب هنا: مجرد تسجيل الحالة.
+    try:
+        import licensing as _lic
+        _lic.mark_trial_start(db)
+        _lic.note_seen(db)
+    except Exception as _e:
+        _startup_log("licence init skipped: %s" % type(_e).__name__)
     # v6.88: أول تشغيل على قاعدة جديدة — كلمة سر عشوائية بدل admin123،
     # بتتعرض مرة واحدة. قاعدة موجودة مبتتلمسش (الدالة بترجع {} بنفسها).
     try:
