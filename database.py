@@ -558,6 +558,7 @@ class DB:
         self._migrate_v6_41()
         self._migrate_v6_42()
         self._migrate_v6_65()
+        self._migrate_v6_74()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1332,6 +1333,25 @@ class DB:
                 self.conn.execute("ALTER TABLE sales ADD COLUMN %s %s" % (col, decl))
         if "wallet_total" not in _cols("shifts"):
             self.conn.execute("ALTER TABLE shifts ADD COLUMN wallet_total REAL DEFAULT 0")
+        self.conn.commit()
+
+    def _migrate_v6_74(self):
+        """v6.74: تعليم الطلبية إنها اتسوت مع السواق (settled_cash_id).
+
+        إضافة أعمدة فقط على delivery_orders — عشان التسوية متحسبش نفس
+        الطلبية مرتين، والطلبية اللي اتسلمت في وردية اتقفلت تفضل ظاهرة
+        لحد ما تتسوى. مفيش أي تعديل على بيع أو مرتجع أو مبلغ قديم."""
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(delivery_orders)").fetchall()]
+        except Exception:
+            return
+        if not cols:
+            return
+        if "settled_cash_id" not in cols:
+            self.conn.execute("ALTER TABLE delivery_orders ADD COLUMN settled_cash_id INTEGER")
+        if "settled_at" not in cols:
+            self.conn.execute("ALTER TABLE delivery_orders ADD COLUMN settled_at TEXT DEFAULT ''")
         self.conn.commit()
 
     def _migrate_v6_65(self):
