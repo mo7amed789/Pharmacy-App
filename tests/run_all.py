@@ -84,7 +84,8 @@ def main():
                  "test_delivery_v670.py", "test_delivery_v672.py",
                  "test_delivery_v673.py",
                  "test_delivery_v674.py",
-                 "test_delivery_v675.py"):
+                 "test_delivery_v675.py",
+                 "test_delivery_v676.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
