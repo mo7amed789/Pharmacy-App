@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.54 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.55 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -635,7 +635,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_built[idx] = True
         page = self._tab_widgets[idx]
         builder(page)
-        # v6.54: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
+        # v6.55: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
         # فمفيش مربعات فاضية على ويندوز.
         try:
             import ui_icons
