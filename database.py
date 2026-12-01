@@ -1120,6 +1120,21 @@ class DB:
         if self.user_role(actor) != "admin":
             raise PermissionError("هذه العملية للمدير فقط")
 
+    def _guard_admin(self):
+        """v6.89: نفس حماية المدير، بس من غير ما تعطّل الاختبارات أو المزامنة.
+
+        الحماية دي بتقفل الباب اللي كان مفتوح: كاشير فاتح Python console
+        كان يقدر ينادي دوال قاعدة البيانات مباشرة ويغيّر سعر أو صنف، مع إن
+        الشاشة بتمنعه. القاعدة: لو فيه مستخدم معروف مسجّل في self.actor وهو
+        مش مدير → العملية تترفض. لو مفيش مستخدم معروف (اختبار، سكربت صيانة)
+        مفيش حاجة نقارن بيها، فبنسيبها زي ما هي.
+        """
+        who = (getattr(self, "actor", "") or "").strip()
+        if not who:
+            return
+        if self.user_role(who) != "admin":
+            raise PermissionError("هذه العملية للمدير فقط")
+
     def list_users(self, actor):
         self._require_admin(actor)
         return [dict(r) for r in self.conn.execute(
@@ -2488,6 +2503,8 @@ class DB:
 
     @_atomic
     def add_drug(self, fields, _commit=True):
+        if _commit:
+            self._guard_admin()
         self._validate_drug_fields(fields)
         self._check_master_refs(fields)
         c = self.conn.cursor()
@@ -2522,6 +2539,11 @@ class DB:
 
     @_atomic
     def update_drug(self, drug_id, fields, _commit=True):
+        # v6.89: تعديل صنف أو سعر من شاشة الكاشير ممنوع أصلاً — القاعدة دي
+        # بتقفل نفس الطريق من ناحية قاعدة البيانات. _commit=False هو مسار
+        # المزامنة والاستيراد الداخلي، فبيفضل شغال.
+        if _commit:
+            self._guard_admin()
         self._validate_drug_fields(fields)
         self._check_master_refs(fields)
         _old = self.conn.execute("SELECT * FROM drugs WHERE id=?", (drug_id,)).fetchone()
