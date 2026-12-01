@@ -321,6 +321,14 @@ class CoreTabsMixin:
     # =========================================================================
     def drug_label(self, d):
         _sf = " ".join(x for x in (d.get("strength", ""), d.get("form", "")) if x)
+        # v6.75: لو فيه حجز دليفري، الكاشير يشوف المتاح بعد الحجز جنب اللي على الرف
+        if int(d.get("reserved_units") or 0) > 0:
+            return "%s — %s (%s) • %s • المتاح: %.1f علبة (على الرف: %.1f • محجوز دليفري: %.1f)" % (
+                d["trade_en"], d.get("trade_ar", ""), _sf, money(d["sell_price"]),
+                d.get("stock_boxes", 0),
+                d.get("on_hand_boxes", d.get("stock_boxes", 0)),
+                (d.get("reserved_units") or 0) / max(1.0, units_per_box(d)),
+            )
         return "%s — %s (%s) • %s • المخزون: %.1f علبة" % (
             d["trade_en"], d.get("trade_ar", ""), _sf, money(d["sell_price"]), d.get("stock_boxes", 0)
         )
@@ -792,9 +800,31 @@ class CoreTabsMixin:
         if pack_level in ("box", "strip") and float(qty) != int(float(qty)):
             messagebox.showwarning("كمية غير صالحة", "كمية العلبة / الشريط يجب أن تكون عدداً صحيحاً", parent=self)
             return
-        if drug.get("stock_units", 0) < units_for_qty(drug, pack_level, qty):
-            messagebox.showwarning("مخزون غير كافٍ", "المخزون المتاح من %s غير كافٍ لهذه الكمية." % drug["trade_en"], parent=self)
-            return
+        need_units = units_for_qty(drug, pack_level, qty)
+        fresh = self.db.get_drug(drug["id"]) or drug
+        avail = int(fresh.get("stock_units", 0))
+        on_hand = int(fresh.get("stock_units_on_hand", avail))
+        if avail < need_units:
+            # v6.75: البيع ممنوع؟ لأ — تحذير واضح باسم الطلبية المحجوزة، والقرار للكاشير
+            if on_hand >= need_units and int(fresh.get("reserved_units") or 0) > 0:
+                import delivery as _dlv
+                res = _dlv.reservation_orders(self.db, drug["id"])
+                who = "، ".join("%s (%.0f وحدة)" % (r.get("order_no") or r.get("order_id"),
+                                                    r.get("qty_units") or 0)
+                               for r in res[:3]) or "طلبية دليفري"
+                if not messagebox.askyesno(
+                        "محجوز لطلبية دليفري",
+                        "المتاح من %s: %.1f — المطلوب: %.1f\n"
+                        "الفرق محجوز لطلبية دليفري: %s\n\n"
+                        "تبيعها برغم الحجز؟ الحجز هيتفك والكمية تتحسب من الطلبية."
+                        % (drug["trade_en"], avail / max(1.0, units_per_box(fresh)),
+                           need_units / max(1.0, units_per_box(fresh)), who),
+                        parent=self):
+                    return
+                drug = fresh
+            else:
+                messagebox.showwarning("مخزون غير كافٍ", "المخزون المتاح من %s غير كافٍ لهذه الكمية." % drug["trade_en"], parent=self)
+                return
         for it in self.cart:
             if it["drug"]["id"] == drug["id"] and it["pack_level"] == pack_level:
                 it["held"] = False
@@ -1022,6 +1052,13 @@ class CoreTabsMixin:
         except ValueError as e:
             messagebox.showerror("خطأ", str(e), parent=self)
             return
+        try:
+            # v6.75: لو اتباع مخزون محجوز، الحجز بيتقصّر على اللي فاضل فعلاً
+            import delivery as _dlv
+            for _it in active_cart:
+                _dlv.reconcile_reservations(self.db, _it["drug"]["id"], self.username)
+        except Exception:
+            pass
         msg = "تم البيع ✅\nفاتورة: %s\nالإجمالي: %s" % (inv, money(total2))
         if pay == "cash" and change:
             msg += "\nالباقي للعميل: %s" % money(change)
