@@ -36,6 +36,7 @@ from qfluentwidgets import (
 
 import ui_dialogs as messagebox
 import ui_theme
+from app_helpers import money
 
 
 class MasterDataMixin:
@@ -336,6 +337,153 @@ class MasterDataMixin:
         win.exec()
 
     # =====================================================================
+    # Sale units with their own conversion and price (v6.42)
+    # =====================================================================
+    def units_dialog(self, drug_id, drug_name=""):
+        """The drug's own sale units: a name, a conversion factor (how many
+        smallest units it holds) and its own sell price. A drug with no rows
+        here keeps the old box / strip / pill split, unchanged."""
+        if not self.is_admin:
+            messagebox.showerror("صلاحيات", "وحدات البيع صلاحية مدير فقط", parent=self)
+            return
+        if not drug_id:
+            messagebox.showinfo("تنبيه", "احفظ الصنف أولاً ثم أضف وحداته", parent=self)
+            return
+        win = QDialog(self)
+        win.setWindowTitle("وحدات البيع — %s" % (drug_name or drug_id))
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 820, 540)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        lay.addWidget(StrongBodyLabel("وحدات البيع الخاصة بالصنف (كبيرة / وسطى / صغيرة)"))
+        hint = CaptionLabel(
+            "معامل التحويل = عدد الوحدات الصغرى داخل الوحدة (مثال: علبة فيها 20 حبة → 20، "
+            "شريط فيه 10 حبات → 10). لكل وحدة سعر بيعها المستقل، والمخزون يتخصم بالسعر "
+            "والوحدات الصغرى. الصنف اللي مفيش له وحدات هنا يفضل زي ما هو: علبة/شريط/حبة."
+        )
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        tree = TableWidget()
+        ui_theme.configure_table(
+            tree, ("الوحدة", "معامل التحويل", "الوحدات الصغرى", "سعر البيع"),
+            (240, 140, 150, 160), stretch_cols=(0,), min_height=220)
+        lay.addWidget(tree, 1)
+
+        rows_cache = {"rows": []}
+
+        def refresh(select_id=None):
+            rows = self.db.drug_units(drug_id)
+            rows_cache["rows"] = rows
+            ui_theme.set_table_rows(tree, [
+                (r["name"] or "—", str(r["factor"]),
+                 "%d وحدة" % int(r["factor"] or 0), money(r["sell_price"]))
+                for r in rows
+            ])
+            if select_id:
+                for i, r in enumerate(rows):
+                    if r["id"] == select_id:
+                        tree.selectRow(i)
+                        break
+
+        def selected():
+            idx = ui_theme.selected_row_index(tree)
+            rows = rows_cache["rows"]
+            if idx is None or idx >= len(rows):
+                return None
+            return rows[idx]
+
+        def form(unit=None):
+            dlg = QDialog(win)
+            dlg.setWindowTitle("تعديل وحدة" if unit else "وحدة جديدة")
+            dlg.setLayoutDirection(Qt.RightToLeft)
+            dlg.setStyleSheet(ui_theme.window_qss())
+            ui_theme.fit_dialog_widget(dlg, 460, 330)
+            f = QVBoxLayout(dlg)
+            f.setContentsMargins(16, 14, 16, 14)
+            f.setSpacing(6)
+            f.addWidget(CaptionLabel("اسم الوحدة * (مثال: كرتونة / علبة كبيرة / شريط):"))
+            e_name = LineEdit()
+            e_name.setText((unit or {}).get("name", "") if unit else "")
+            f.addWidget(e_name)
+            f.addWidget(CaptionLabel("معامل التحويل (عدد الوحدات الصغرى داخلها) *:"))
+            e_factor = LineEdit()
+            e_factor.setText(str((unit or {}).get("factor", 1)) if unit else "1")
+            f.addWidget(e_factor)
+            f.addWidget(CaptionLabel("سعر بيع الوحدة (ج.م) — صفر يعني يُحسب من سعر العلبة:"))
+            e_price = LineEdit()
+            e_price.setText("%.2f" % float((unit or {}).get("sell_price") or 0))
+            f.addWidget(e_price)
+
+            def save():
+                try:
+                    if unit:
+                        self.db.update_drug_unit(unit["id"], name=e_name.text(),
+                                                 factor=e_factor.text(),
+                                                 sell_price=e_price.text())
+                        new_id = unit["id"]
+                    else:
+                        new_id = self.db.add_drug_unit(drug_id, e_name.text(),
+                                                       e_factor.text(), e_price.text())
+                except ValueError as e:
+                    messagebox.showerror("خطأ", str(e), parent=dlg)
+                    return
+                dlg.accept()
+                refresh(new_id)
+
+            b = PrimaryPushButton("💾 حفظ")
+            b.clicked.connect(save)
+            f.addWidget(b)
+            dlg.exec()
+
+        def add():
+            form(None)
+
+        def edit():
+            row = selected()
+            if not row:
+                messagebox.showinfo("تنبيه", "اختر وحدة أولاً", parent=win)
+                return
+            form(row)
+
+        def delete():
+            row = selected()
+            if not row:
+                messagebox.showinfo("تنبيه", "اختر وحدة أولاً", parent=win)
+                return
+            if not messagebox.askyesno("حذف وحدة", "حذف هذه الوحدة؟ الفواتير القديمة تحتفظ باسمها.", parent=win):
+                return
+            try:
+                self.db.delete_drug_unit(row["id"])
+            except ValueError as e:
+                messagebox.showerror("لا يمكن الحذف", str(e), parent=win)
+                return
+            refresh()
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        b_add = PrimaryPushButton("➕ وحدة جديدة")
+        b_add.clicked.connect(add)
+        b_edit = PushButton("✏️ تعديل المحدد")
+        b_edit.clicked.connect(edit)
+        b_del = PushButton("🗑 حذف")
+        b_del.clicked.connect(delete)
+        for b in (b_add, b_edit, b_del):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+
+        b_close = PushButton("إغلاق")
+        b_close.clicked.connect(win.accept)
+        lay.addWidget(b_close, 0, Qt.AlignLeft)
+
+        refresh()
+        win.exec()
+
+    # =====================================================================
     # Drug form fields: place + dosage
     # =====================================================================
     def add_master_fields(self, form, drug=None):
@@ -392,6 +540,33 @@ class MasterDataMixin:
             cb_val.setText(drug["dosage_value"])
         fill_values()
         form.addWidget(cb_val)
+
+        # v6.42: the drug's own sale units (large / middle / small), each
+        # with its own conversion factor and its own sell price.
+        units_row = QHBoxLayout()
+        b_units = PushButton("وحدات البيع (كبيرة / وسطى / صغيرة)")
+        units_lbl = CaptionLabel("")
+        units_row.addWidget(b_units, 1)
+        units_row.addWidget(units_lbl)
+        form.addLayout(units_row)
+
+        def refresh_units_lbl():
+            did = (drug or {}).get("id")
+            n = len(self.db.drug_units(did)) if did else 0
+            units_lbl.setText(
+                ("عدد الوحدات: %d" % n) if n
+                else "بدون وحدات مخصصة — البيع بالعلبة / الشريط / الحبة")
+
+        def open_units():
+            did = (drug or {}).get("id")
+            if not did:
+                messagebox.showinfo("تنبيه", "احفظ الصنف أولاً ثم أضف وحداته", parent=None)
+                return
+            self.units_dialog(did, (drug or {}).get("trade_en") or "")
+            refresh_units_lbl()
+
+        b_units.clicked.connect(open_units)
+        refresh_units_lbl()
 
         def values():
             li = cb_loc.currentIndex()
