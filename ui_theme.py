@@ -1433,7 +1433,7 @@ class DrugSearchTableWidget(TableWidget):
     # v6.37: the currency moved into the headers so the cell holds the whole
     # amount instead of being elided to "1,234.… ج.م" in a 90px column.
     HEADS = ("الصنف", "عربي", "التركيز", "الشكل",
-             "سعر العلبة (ج.م)", "سعر الشريط (ج.م)", "سعر الحبة (ج.م)", "المخزون (علبة)")
+             "سعر العلبة (ج.م)", "سعر الشريط (ج.م)", "سعر الحبة (ج.م)", "المتاح/الرف")
     WIDTHS = (165, 115, 85, 85, 110, 110, 110, 95)   # fallback, see widths()
 
     @classmethod
@@ -1476,7 +1476,9 @@ class DrugSearchTableWidget(TableWidget):
             price_cell(self._unit_price(d, "box")),
             price_cell(self._unit_price(d, "strip")) if "strip" in allowed else "—",
             price_cell(self._unit_price(d, "pill")) if "pill" in allowed else "—",
-            "%.1f" % d.get("stock_boxes", 0),
+            # v6.75: المتاح بعد الحجز، وبين قوسين اللي على الرف لو فيه حجز
+            ("%.1f" % d.get("stock_boxes", 0)) if not int(d.get("reserved_units") or 0)
+            else "\u2066%.1f/%.1f\u2069" % (d.get("stock_boxes", 0), d.get("on_hand_boxes", 0)),
         )
 
     def _render(self, empty_message=None):
