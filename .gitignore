@@ -75,3 +75,6 @@ tests/srv623/
 tests/srv68/
 tests/cloud626/
 .keys/
+
+# --- v6.91: مفتاح الترخيص الخاص — على جهاز صاحب البرنامج بس ---
+licence_private.key
