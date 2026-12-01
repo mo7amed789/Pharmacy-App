@@ -516,6 +516,59 @@ def _on_hand(db, drug_id):
     return int(r["s"] or 0)
 
 
+
+def _norm_text(text):
+    """توحيد الألف/الياء/التاء المربوطة في اللي المستخدم بيكتبه."""
+    out = str(text or "")
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ة", "ه")):
+        out = out.replace(a, b)
+    return out
+
+
+def search_suggestions(db, term, limit=8):
+    """v6.86: اقتراحات البحث في نافذة الطلبية — اسم + سعر + المتاح.
+
+    - الباركود بالظبط بيرجّع صنف واحد بس (من غير قايمة).
+    - الاسم بيتطابق من أي جزء في الكلمة، بعد توحيد الألف/الياء/التاء.
+    - المتاح = اللي في المخزن ناقص المحجوز للطلبيات.
+    """
+    t = (term or "").strip()
+    out = []
+    if not t:
+        return out
+    try:
+        hit = db.conn.execute(
+            "SELECT d.id, d.trade_ar, d.trade_en, d.sell_price FROM barcodes b"
+            " JOIN drugs d ON d.id=b.drug_id"
+            " WHERE b.barcode=? AND COALESCE(d.active,1)=1", (t,)).fetchone()
+        if hit:
+            return [{"drug_id": hit["id"],
+                     "name": hit["trade_ar"] or hit["trade_en"] or "",
+                     "price": float(hit["sell_price"] or 0),
+                     "stock": max(0, _on_hand(db, hit["id"]) - reserved_units(db, hit["id"])),
+                     "barcode": True}]
+    except Exception:
+        pass
+    if len(t) < 2:
+        return out
+    pat = "%" + _norm_text(t) + "%"
+    try:
+        rows = db.conn.execute(
+            "SELECT id, trade_ar, trade_en, sell_price FROM drugs"
+            " WHERE (" + _NORM_COL("trade_ar") + " LIKE ?"
+            "    OR " + _NORM_COL("trade_en") + " LIKE ?)"
+            "   AND COALESCE(active,1)=1"
+            " ORDER BY trade_ar LIMIT ?", (pat, pat, int(limit))).fetchall()
+    except Exception:
+        return out
+    for r in rows:
+        out.append({"drug_id": r["id"],
+                    "name": r["trade_ar"] or r["trade_en"] or "",
+                    "price": float(r["sell_price"] or 0),
+                    "stock": max(0, _on_hand(db, r["id"]) - reserved_units(db, r["id"])),
+                    "barcode": False})
+    return out
+
 def reserved_units(db, drug_id):
     r = db.conn.execute(
         "SELECT COALESCE(SUM(qty_units),0) s FROM delivery_reservations"
