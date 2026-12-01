@@ -625,7 +625,8 @@ class CoreTabsMixin:
         self.lbl_total.setStyleSheet(f"color: {self.pal['success']}; background: transparent;")
         self.lbl_change = QLabel("الباقي للعميل: —")
         self.lbl_change.setFont(ui_theme.qfont(13, bold=True))
-        self.lbl_change.setStyleSheet(f"color: {self.pal['info']}; background: transparent;")
+        # v6.56: نص عادي — الأزرق اتشال من كل النصوص بقرار المستخدم (09:26)
+        self.lbl_change.setStyleSheet(f"color: {self.pal['text']}; background: transparent;")
 
         row2.addWidget(self.lbl_total)
         row2.addWidget(self.lbl_subtotal)
