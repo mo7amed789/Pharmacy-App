@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QVBoxLayout,
+    QRadioButton,
 )
 from qfluentwidgets import (
     BodyLabel,
@@ -26,7 +27,6 @@ from qfluentwidgets import (
     LineEdit,
     PrimaryPushButton,
     PushButton,
-    RadioButton,
     StrongBodyLabel,
     SubtitleLabel,
     TableWidget,
@@ -831,7 +831,7 @@ class OpsTabsMixin:
         unit_state = {"unit": "box"}
         ugrp = QButtonGroup(win)
         for txt, val in (("علبة", "box"), ("شريط", "strip"), ("حبة", "pill")):
-            rb = RadioButton(txt)
+            rb = QRadioButton(txt)
             if val == "box":
                 rb.setChecked(True)
             rb.toggled.connect(lambda c, v=val: unit_state.__setitem__("unit", v) if c else None)
