@@ -54,42 +54,42 @@ class TestDrivers(unittest.TestCase):
     def test_add_and_code_unique(self):
         db = fresh_db()
         a = delivery.add_driver(db, "محمد سيد", alias="أبو سيد", phone="0100",
-                                cash_float=200, code="1234", user="admin")
+                                cash_float=200, code="123456", user="admin")
         self.assertTrue(a)
         with self.assertRaises(ValueError):
-            delivery.add_driver(db, "تاني", code="1234")
+            delivery.add_driver(db, "تاني", code="123456")
         d = delivery.get_driver(db, a)
         self.assertEqual(d["alias"], "أبو سيد")
         self.assertEqual(delivery.display_name(d), "أبو سيد")
 
     def test_display_falls_back_to_full_name(self):
         db = fresh_db()
-        i = delivery.add_driver(db, "حسن علي", code="2222")
+        i = delivery.add_driver(db, "حسن علي", code="222222")
         self.assertEqual(delivery.display_name(delivery.get_driver(db, i)), "حسن علي")
 
     def test_change_code_old_stops(self):
         db = fresh_db()
-        i = delivery.add_driver(db, "سامي", code="1111", user="admin")
-        self.assertIsNotNone(delivery.driver_by_code(db, "1111"))
-        delivery.set_driver_code(db, i, "9999", user="admin")
-        self.assertIsNone(delivery.driver_by_code(db, "1111"))
-        self.assertIsNotNone(delivery.driver_by_code(db, "9999"))
+        i = delivery.add_driver(db, "سامي", code="111111", user="admin")
+        self.assertIsNotNone(delivery.driver_by_code(db, "111111"))
+        delivery.set_driver_code(db, i, "999999", user="admin")
+        self.assertIsNone(delivery.driver_by_code(db, "111111"))
+        self.assertIsNotNone(delivery.driver_by_code(db, "999999"))
 
     def test_generated_code_is_free(self):
         db = fresh_db()
         seen = set()
         for n in range(5):
-            i = delivery.add_driver(db, "سواق %d" % n)
-            c = delivery.get_driver(db, i)["code"]
+            i, c = delivery.add_driver_with_code(db, "سواق %d" % n)
             self.assertTrue(c.isdigit())
+            self.assertEqual(len(c), 6)
             self.assertNotIn(c, seen)
             seen.add(c)
 
     def test_inactive_driver_cannot_pickup(self):
         db = fresh_db()
-        i = delivery.add_driver(db, "سواق", code="5555", user="admin")
+        i = delivery.add_driver(db, "سواق", code="555555", user="admin")
         delivery.set_driver_active(db, i, False, user="admin")
-        self.assertIsNone(delivery.driver_by_code(db, "5555"))
+        self.assertIsNone(delivery.driver_by_code(db, "555555"))
 
 
 class TestOrders(unittest.TestCase):
@@ -149,7 +149,7 @@ class TestOrders(unittest.TestCase):
 
     def test_pickup_records_driver_and_time(self):
         db = fresh_db()
-        i = delivery.add_driver(db, "سواق", alias="أبو حمزة", code="4444")
+        i = delivery.add_driver(db, "سواق", alias="أبو حمزة", code="444444")
         o = delivery.create_order(db, [{"drug_id": 1, "line_total": 5}], entered_by="admin")
         delivery.mark_prepared(db, o, "نورهان")
         delivery.mark_picked(db, o, i, ip="192.168.137.5")
@@ -163,7 +163,7 @@ class TestOrders(unittest.TestCase):
 
     def test_cash_due_counts_cod_delivered_only(self):
         db = fresh_db()
-        i = delivery.add_driver(db, "سواق", code="7777")
+        i = delivery.add_driver(db, "سواق", code="777777")
         o1 = delivery.create_order(db, [{"drug_id": 1, "line_total": 100}],
                                    delivery_fee=10, entered_by="admin")
         db.conn.execute("UPDATE delivery_orders SET status='delivered', driver_id=?"
