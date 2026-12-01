@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """v6.69 — تاب الدليفري (الدفعة أ): سجلات السواقين + لستة الطلبات.
 
-الدفعات الجاية بتضيف: طلب جديد + لصق رسالة الواتساب + إيصال 80مم بالـQR،
+الدفعات الجاية بتضيف: طلب جديد + إيصال 80مم بالـQR،
 زرار «تم التحضير»، صفحة السواق على الموبايل، والفاتورة/المرتجع/التسوية.
 
 كل اللي هنا بيقرا ويكتب في جداول delivery_* بس. مفيش أي لمسة على
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from qfluentwidgets import (
     CaptionLabel, CardWidget, CheckBox, ComboBox, LineEdit, PrimaryPushButton,
-    PushButton, PlainTextEdit, SearchLineEdit, StrongBodyLabel, TableWidget, BodyLabel,
+    PushButton, SearchLineEdit, StrongBodyLabel, TableWidget, BodyLabel,
 )
 
 import delivery
@@ -325,6 +325,20 @@ class DeliveryTabsMixin:
     # ------------------------------------------------------------ طلب جديد
     def _dlv_drug_search(self, text, limit=8):
         t = (text or "").strip()
+        if not t:
+            return []
+        # v6.81: الباركود الأول — قارئ الباركود بيكتب الأرقام في نفس الخانة
+        try:
+            hit = self.db.conn.execute(
+                "SELECT d.id, d.trade_ar, d.trade_en, d.sell_price FROM barcodes b"
+                " JOIN drugs d ON d.id=b.drug_id"
+                " WHERE b.barcode=? AND COALESCE(d.active,1)=1", (t,)).fetchone()
+            if hit:
+                return [{"drug_id": hit["id"],
+                         "name": hit["trade_ar"] or hit["trade_en"] or "",
+                         "price": float(hit["sell_price"] or 0)}]
+        except Exception:
+            pass
         if len(t) < 2:
             return []
         pat = "%" + t + "%"
@@ -347,12 +361,9 @@ class DeliveryTabsMixin:
         lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(6)
 
-        lay.addWidget(StrongBodyLabel("١) الزق رسالة الواتساب زي ما هي:"))
-        paste = PlainTextEdit()
-        paste.setPlaceholderText("مثال:\n2 بانادول 500\n1 فولتارين\nتليفون 01098765432\nالعنوان: شارع ...")
-        paste.setFixedHeight(110)
-        lay.addWidget(paste)
-
+        # v6.81: مفيش لصق رسالة واتساب. الكاشير بيكتب بيانات العميل في خاناتها
+        # وبيدوّر على الصنف بالاسم أو بيمسح الباركود — الرسالة نفسها طويلة
+        # ومش مفهومة غير للصيدلي، فمكانها مش هنا.
         fields = {}
         row_f = QHBoxLayout()
         for key, lbl, w in (("name", "العميل", 150), ("phone", "التليفون", 130),
@@ -367,7 +378,7 @@ class DeliveryTabsMixin:
         lay.addLayout(row_f)
 
         items = []          # [{"drug_id","name","price","qty"}]
-        lbl_items = CaptionLabel("٢) الأصناف: مفيش حاجة لسه.")
+        lbl_items = CaptionLabel("الأصناف: مفيش حاجة لسه.")
         lay.addWidget(lbl_items)
         tree = TableWidget()
         ui_theme.configure_table(tree, ("الصنف", "الكمية × السعر", "الإجمالي"),
@@ -379,7 +390,7 @@ class DeliveryTabsMixin:
                 (it["name"], "%g × %.2f" % (it["qty"], it["price"]),
                  "%.2f" % (it["qty"] * it["price"])) for it in items])
             total = sum(it["qty"] * it["price"] for it in items)
-            lbl_items.setText("٢) الأصناف (%d) — الإجمالي %.2f ج.م" % (len(items), total))
+            lbl_items.setText("الأصناف (%d) — الإجمالي %.2f ج.م" % (len(items), total))
 
         def add_item(drug_id, name, price, qty=1):
             for it in items:
@@ -391,33 +402,10 @@ class DeliveryTabsMixin:
                           "price": float(price), "qty": max(1, int(qty))})
             redraw()
 
-        def analyse():
-            parsed = delivery.parse_whatsapp(paste.toPlainText(), self.db)
-            if parsed["phone"] and not fields["phone"].text().strip():
-                fields["phone"].setText(parsed["phone"])
-            if parsed["address"] and not fields["address"].text().strip():
-                fields["address"].setText(parsed["address"])
-            added = 0
-            for it in parsed["items"]:
-                best = it["suggestions"][0] if it["suggestions"] else None
-                if best:
-                    add_item(best["drug_id"], best["name"], best["price"], it["qty"])
-                    added += 1
-            left = parsed["unmatched"]
-            msg = "اتقرأ %d صنف من الرسالة." % added
-            if left:
-                msg += "\n\nسطور مش لاقي لها صنف (اتنسخت زي ما هي — ضيفها بإيدك):\n" + \
-                       "\n".join("- " + l for l in left[:8])
-            self._dlv_info(msg, title="تحليل الرسالة")
-
-        b_an = PushButton("🔍 حلّل الرسالة")
-        b_an.clicked.connect(analyse)
-        lay.addWidget(b_an)
-
-        lay.addWidget(StrongBodyLabel("٣) ضيف صنف بإيدك (بحث بالاسم):"))
+        lay.addWidget(StrongBodyLabel("ضيف صنف — بحث بالاسم أو امسح الباركود:"))
         row_a = QHBoxLayout()
         e_search = SearchLineEdit()
-        e_search.setPlaceholderText("اسم الدوا...")
+        e_search.setPlaceholderText("اسم الدوا أو الباركود...")
         row_a.addWidget(e_search, 1)
         e_qty = LineEdit()
         e_qty.setText("1")
