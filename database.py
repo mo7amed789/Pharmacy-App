@@ -198,8 +198,55 @@ def units_per_box(drug):
     return max(1, strips * tabs)
 
 
+UNIT_LABELS = {"box": "علبة", "strip": "شريط", "pill": "حبة"}
+
+
+def custom_units(drug):
+    """v6.42: the drug's own sale units (large / middle / small), each with
+    its own conversion factor and its own sell price. Empty for every drug
+    that keeps the legacy box / strip / pill split, so nothing changes for
+    a drug that has none."""
+    try:
+        return list(drug["units"] or [])
+    except (KeyError, TypeError, IndexError):
+        return []
+
+
+def _find_unit(drug, pack_level):
+    """Resolve a "u:<id>" pack level to the drug's own unit row."""
+    if not isinstance(pack_level, str) or not pack_level.startswith("u:"):
+        return None
+    try:
+        uid = int(pack_level[2:])
+    except ValueError:
+        return None
+    for u in custom_units(drug):
+        if int(u.get("id") or 0) == uid:
+            return u
+    return None
+
+
+def unit_label(drug, pack_level):
+    """Arabic label for a pack level, including the drug's own units."""
+    u = _find_unit(drug, pack_level)
+    if u:
+        return u.get("name") or ("وحدة #%s" % u.get("id"))
+    return UNIT_LABELS.get(pack_level, pack_level or "")
+
+
 def unit_price(drug, pack_level):
-    """Price of ONE unit of the given pack level (box/strip/pill)."""
+    """Price of ONE unit of the given pack level (box/strip/pill), or of one
+    of the drug's own units ("u:<id>") at ITS own sell price. A unit with no
+    price of its own falls back to the box price divided by the units in the
+    box, times its factor — never free."""
+    u = _find_unit(drug, pack_level)
+    if u:
+        price = float(u.get("sell_price") or 0)
+        if price > 0:
+            return _round(price)
+        per_box = units_per_box(drug)
+        factor = max(1, int(u.get("factor") or 1))
+        return _round(float(drug["sell_price"] or 0) / per_box * factor)
     box = float(drug["sell_price"])
     strips = int(drug["strips_per_box"] or 1)
     tabs = int(drug["tablets_per_strip"] or 1)
@@ -210,8 +257,8 @@ def unit_price(drug, pack_level):
     return _round(box / strips / tabs)  # pill / single unit
 
 
-def allowed_units(drug):
-    """Return the sale units allowed by a drug's pharmaceutical form.
+def _form_units(drug):
+    """The sale units a drug's pharmaceutical form allows (legacy split).
 
     Blank or unclassified forms keep the legacy box/strip/pill behaviour.
     Single-piece forms use ``pill`` for one suppository or sachet because
@@ -238,8 +285,20 @@ def allowed_units(drug):
     return ["box", "strip", "pill"]
 
 
+def allowed_units(drug):
+    """Every unit this drug may be sold in: the ones its pharmaceutical form
+    allows, plus its own units (v6.42) when it has any."""
+    base = _form_units(drug)
+    extra = ["u:%d" % int(u["id"]) for u in custom_units(drug) if u.get("id")]
+    return base + extra
+
+
 def units_for_qty(drug, pack_level, qty):
-    """Convert a displayed qty (boxes/strips/pills) to smallest units."""
+    """Convert a displayed qty (boxes/strips/pills, or one of the drug's own
+    units) to smallest units."""
+    u = _find_unit(drug, pack_level)
+    if u:
+        return int(qty) * max(1, int(u.get("factor") or 1))
     if pack_level == "box":
         return int(qty) * units_per_box(drug)
     if pack_level == "strip":
@@ -469,6 +528,7 @@ class DB:
         self._migrate_v6_3()
         self._migrate_roles_branches()
         self._migrate_v6_41()
+        self._migrate_v6_42()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1194,6 +1254,129 @@ class DB:
             self.conn.execute("ALTER TABLE shifts ADD COLUMN wallet_total REAL DEFAULT 0")
         self.conn.commit()
 
+    def _migrate_v6_42(self):
+        """v6.42 — sale units with their own conversion and price (additive).
+
+        drug_units: a drug can have large / middle / small units, each with
+        its own conversion factor (how many smallest units it contains) and
+        its own sell price, instead of the automatic box/strip/pill split.
+        sale_items.unit_label remembers the unit's name on the invoice, so a
+        reprint still reads right after a unit is renamed or deleted.
+
+        A drug with no drug_units rows behaves exactly as it did before."""
+        c = self.conn.cursor()
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS drug_units (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            drug_id INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            factor INTEGER NOT NULL DEFAULT 1,
+            sell_price REAL DEFAULT 0,
+            sort INTEGER DEFAULT 0,
+            active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_drug_units_drug ON drug_units(drug_id);
+        """)
+
+        def _cols(table):
+            return [r[1] for r in self.conn.execute("PRAGMA table_info(%s)" % table).fetchall()]
+
+        if "unit_label" not in _cols("sale_items"):
+            self.conn.execute("ALTER TABLE sale_items ADD COLUMN unit_label TEXT DEFAULT ''")
+        self.conn.commit()
+
+    # ---------- sale units with their own conversion and price (v6.42) ----------
+    def drug_units(self, drug_id, active_only=True):
+        """The drug's own sale units, smallest first."""
+        sql = "SELECT * FROM drug_units WHERE drug_id=?"
+        if active_only:
+            sql += " AND active=1"
+        rows = self.conn.execute(sql + " ORDER BY factor, sort, id", (drug_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _unit_inputs(self, name, factor, sell_price):
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("اسم الوحدة مطلوب")
+        try:
+            factor = int(factor)
+        except (TypeError, ValueError):
+            raise ValueError("معامل التحويل يجب أن يكون عدداً صحيحاً")
+        if factor < 1:
+            raise ValueError("معامل التحويل يجب أن يكون 1 على الأقل")
+        try:
+            sell_price = float(sell_price or 0)
+        except (TypeError, ValueError):
+            raise ValueError("سعر بيع الوحدة غير صالح")
+        if not math.isfinite(sell_price) or sell_price < 0:
+            raise ValueError("سعر بيع الوحدة لا يمكن أن يكون سالباً")
+        return name, factor, _round(sell_price)
+
+    def add_drug_unit(self, drug_id, name, factor, sell_price):
+        """Add one of the drug's own sale units. factor = how many smallest
+        units this unit holds (a box of 20 tablets -> 20)."""
+        if not self.get_drug(drug_id):
+            raise ValueError("الدواء غير موجود")
+        name, factor, sell_price = self._unit_inputs(name, factor, sell_price)
+        dup = self.conn.execute(
+            "SELECT id FROM drug_units WHERE drug_id=? AND name=?", (drug_id, name)).fetchone()
+        if dup:
+            raise ValueError("توجد وحدة بنفس الاسم لهذا الصنف")
+        cur = self.conn.execute(
+            """INSERT INTO drug_units (drug_id, name, factor, sell_price, sort, active, created_at)
+            VALUES (?,?,?,?,?,1,?)""",
+            (drug_id, name, factor, sell_price, factor, _now()))
+        uid = cur.lastrowid
+        self._audit_row(self.actor, "drug_unit_added",
+                        "%s: %s = %d × %.2f" % (drug_id, name, factor, sell_price),
+                        entity="drug_unit", entity_id=uid,
+                        after={"drug_id": drug_id, "name": name, "factor": factor,
+                               "sell_price": sell_price})
+        self.conn.commit()
+        return uid
+
+    def update_drug_unit(self, unit_id, name=None, factor=None, sell_price=None):
+        row = self.conn.execute("SELECT * FROM drug_units WHERE id=?", (unit_id,)).fetchone()
+        if not row:
+            raise ValueError("الوحدة غير موجودة")
+        before = dict(row)
+        new_name, new_factor, new_price = self._unit_inputs(
+            before["name"] if name is None else name,
+            before["factor"] if factor is None else factor,
+            before["sell_price"] if sell_price is None else sell_price)
+        dup = self.conn.execute(
+            "SELECT id FROM drug_units WHERE drug_id=? AND name=? AND id<>?",
+            (before["drug_id"], new_name, unit_id)).fetchone()
+        if dup:
+            raise ValueError("توجد وحدة بنفس الاسم لهذا الصنف")
+        self.conn.execute(
+            "UPDATE drug_units SET name=?, factor=?, sell_price=?, sort=? WHERE id=?",
+            (new_name, new_factor, new_price, new_factor, unit_id))
+        self._audit_row(self.actor, "drug_unit_updated",
+                        "%s: %s = %d × %.2f" % (before["drug_id"], new_name, new_factor, new_price),
+                        entity="drug_unit", entity_id=unit_id,
+                        before={"name": before["name"], "factor": before["factor"],
+                                "sell_price": before["sell_price"]},
+                        after={"name": new_name, "factor": new_factor, "sell_price": new_price})
+        self.conn.commit()
+        return True
+
+    def delete_drug_unit(self, unit_id):
+        """Delete one of the drug's own units. Invoices already sold keep
+        their own unit_label, so old receipts never change."""
+        row = self.conn.execute("SELECT * FROM drug_units WHERE id=?", (unit_id,)).fetchone()
+        if not row:
+            raise ValueError("الوحدة غير موجودة")
+        self.conn.execute("DELETE FROM drug_units WHERE id=?", (unit_id,))
+        self._audit_row(self.actor, "drug_unit_deleted",
+                        "%s: %s" % (row["drug_id"], row["name"]),
+                        entity="drug_unit", entity_id=unit_id,
+                        before={"drug_id": row["drug_id"], "name": row["name"],
+                                "factor": row["factor"], "sell_price": row["sell_price"]})
+        self.conn.commit()
+        return True
+
     # ---------- master data: item locations (v6.41) ----------
     def locations(self, active_only=True):
         """Every place as a flat list, each row carrying its full path
@@ -1359,15 +1542,21 @@ class DB:
                 raise ValueError("الجرعة المختارة غير موجودة")
 
     def _attach_master_data(self, dicts):
-        """Attach the place path and the dosage label to drug dicts so the
-        screens never have to look them up one row at a time."""
+        """Attach the place path, the dosage label and the drug's own sale
+        units to drug dicts so the screens never have to look them up one
+        row at a time."""
         if not dicts:
             return dicts
         locs = {r["id"]: r["path"] for r in self.locations(active_only=False)}
         doses = {d["id"]: (d["name_ar"] or d["name_en"]) for d in self.dosages()}
+        units_by_drug = {}
+        for r in self.conn.execute(
+                "SELECT * FROM drug_units WHERE active=1 ORDER BY factor, sort, id").fetchall():
+            units_by_drug.setdefault(r["drug_id"], []).append(dict(r))
         for d in dicts:
             d["location_path"] = locs.get(d.get("location_id"), "")
             d["dosage_label"] = doses.get(d.get("dosage_id"), "")
+            d["units"] = units_by_drug.get(d.get("id"), [])
         return dicts
 
     # ---------- invoice money (v6.41) ----------
@@ -2369,10 +2558,12 @@ class DB:
                     ld_done += ld
                 c.execute(
                     """INSERT INTO sale_items (sale_id, drug_id, batch_id, pack_level,
-                    qty_display, qty_units, unit_price, buy_price_unit, line_total, line_discount)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    qty_display, qty_units, unit_price, buy_price_unit, line_total, line_discount,
+                    unit_label)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (sale_id, drug["id"], batch_id, pack_level,
-                     qd, taken, up, buy_unit, lt, ld))
+                     qd, taken, up, buy_unit, lt, ld,
+                     unit_label(drug, pack_level)))
 
     @_atomic
     def create_sale(self, cashier, items, discount=0.0, payment_method="cash",
@@ -2484,7 +2675,8 @@ class DB:
                 raise ValueError("دواء غير موجود (id=%s)" % drug_id)
             unit = (spec.get("unit") or "box")
             unit = str(unit).strip()
-            if unit not in ("box", "strip", "pill"):
+            if unit not in ("box", "strip", "pill") and not (
+                    unit.startswith("u:") and unit[2:].isdigit()):
                 # v5.7: an unknown unit used to silently default to the
                 # most expensive pack (box) — fail loudly instead.
                 raise ValueError("وحدة غير صالحة: %s" % unit)

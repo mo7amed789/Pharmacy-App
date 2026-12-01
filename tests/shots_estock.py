@@ -122,7 +122,7 @@ def seed(db):
     for did in ids:
         db.conn.execute(
             "INSERT INTO batches (drug_id, batch_no, expiry, qty_units, buy_price_unit, created_at)"
-            " VALUES (?,?,?,?,?,?)", (did, "B-2026", "2027-06-30", 240, 5.0, "2026-11-01T09:00:00"))
+            " VALUES (?,?,?,?,?,?)", (did, "B-2026", "2027-06-30", 3000, 5.0, "2026-11-01T09:00:00"))
     db.conn.commit()
     return ids
 
@@ -141,6 +141,7 @@ DIALOG_NAMES = (
     ("إيصال", "05-receipt-dosage-discount"),
     ("أماكن الأصناف", "06-locations-tree"),
     ("الجرعات", "07-dosages-master"),
+    ("وحدات البيع", "09-units-dialog"),
     ("تعديل دواء", "08-drug-form-master"),
     ("إضافة دواء", "08-drug-form-master"),
 )
@@ -208,6 +209,16 @@ def main():
     db.conn.execute("UPDATE drugs SET dosage_id=?, dosage_value=? WHERE id=?",
                     (dos, "كل 12 ساعة", ids[0]))
     db.conn.commit()
+    # v6.42: sale units with their own conversion factor and sell price,
+    # derived from the drug's own pack so the numbers are consistent
+    _d0 = db.get_drug(ids[0])
+    _tabs = int(_d0["tablets_per_strip"] or 10)
+    _strips = max(1, int(_d0["strips_per_box"] or 1))
+    _per_box = _tabs * _strips
+    _box_price = float(_d0["sell_price"] or 0)
+    db.add_drug_unit(ids[0], "شريط", _tabs, round(_box_price / _strips, 2))
+    db.add_drug_unit(ids[0], "علبة كبيرة (5 علب)", _per_box * 5, round(_box_price * 5 * 0.95, 2))
+    db.add_drug_unit(ids[0], "كرتونة (12 علبة)", _per_box * 12, round(_box_price * 12 * 0.9, 2))
     db.set_actor("admin", "shots")
     db.open_shift("admin", 500.0)
 
@@ -227,6 +238,14 @@ def main():
     app.goto_tab(1)
     app.pos_add_drug(db.get_drug(ids[0]), "box", 2)
     app.pos_add_drug(db.get_drug(ids[3]), "box", 1)
+    # one line sold by the drug's own unit (a strip), at its own price
+    _u = db.drug_units(ids[0])[0]
+    app._fill_pos_units(db.get_drug(ids[0]))
+    app.pos_add_drug(db.get_drug(ids[0]), "u:%d" % _u["id"], 3)
+    _idx = [i for i in range(app.cb_pos_unit.count())
+            if app.cb_pos_unit.itemData(i) == "u:%d" % _u["id"]]
+    if _idx:
+        app.cb_pos_unit.setCurrentIndex(_idx[0])
     app.e_disc_pct.setText("5")
     app.e_extra_discount.setText("2.5")
     for btn in app._pos_pay_group.buttons():
@@ -244,6 +263,7 @@ def main():
     # master-data dialogs
     app.locations_dialog()
     app.dosages_dialog()
+    app.units_dialog(ids[0], db.get_drug(ids[0])["trade_en"])
     app.drug_dialog(drug=db.get_drug(ids[0]))
 
     for p in SHOTS:
