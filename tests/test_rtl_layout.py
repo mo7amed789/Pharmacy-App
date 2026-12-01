@@ -116,9 +116,14 @@ class TestRtlLayout(unittest.TestCase):
         table.setVisible(True)
         ui_theme.set_table_rows(table, [("x", "1,234.50")])
         self.app.processEvents()
+        # v6.63: الحد الأدنى المتوقع بقى هو اللي الكود بيقصده فعلاً — 88px
+        # لعمود الاسم (stretch) و66px لباقي الأعمدة. v6.52 خفّض الـ66 عن قصد
+        # عشان الكمية والإجمالي يفضلوا ظاهرين على 1200px.
         for c in range(table.columnCount()):
-            self.assertGreaterEqual(table.columnWidth(c), 88,
-                                    "column %d was squeezed to %dpx" % (c, table.columnWidth(c)))
+            floor = 88 if c in (0,) else 66
+            self.assertGreaterEqual(table.columnWidth(c), floor,
+                                    "column %d was squeezed to %dpx (floor %d)"
+                                    % (c, table.columnWidth(c), floor))
 
     # ---------- dashboard ----------
     def test_every_dashboard_card_aligns_title_right_value_left(self):

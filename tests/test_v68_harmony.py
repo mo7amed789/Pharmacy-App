@@ -9,8 +9,28 @@ def check(n, c, x=""):
     (PASS if c else FAIL).append(n); print(("  PASS " if c else "  FAIL ") + n + ((" | " + str(x)) if x and not c else ""))
 FUT = (date.today() + timedelta(days=365)).isoformat()
 SRV = os.path.join(HERE, 'srv68'); shutil.rmtree(SRV, ignore_errors=True); os.makedirs(SRV)
-for f in ("database.py", "mobile_server.py", "mobile.html", "zxing.min.js", "cert.pem", "key.pem"):
+for f in ("database.py", "mobile_server.py", "mobile.html", "zxing.min.js"):
     shutil.copy(os.path.join(SRC, f), os.path.join(SRV, f))
+
+def _make_cert(base):
+    """v6.63: cert.pem/key.pem مش موجودين في الريبو (بيتولدوا لكل جهاز)،
+    فنسخهم كان بيخلي الاختبار يفشل في أي نسخة جديدة. بنولّد زوج مؤقت هنا.
+    لو التوليد مش متاح (مفيش openssl)، الاختبار بيتخطى بسبب واضح."""
+    try:
+        sys.path.insert(0, base)
+        import mobile_server as _ms
+        _ms.regenerate_cert(["127.0.0.1"], base)
+    except Exception as e:
+        print("  SKIP cert generation: %s" % e)
+        return False
+    ok = (os.path.exists(os.path.join(base, "certs", "cert.pem"))
+          and os.path.exists(os.path.join(base, "certs", "key.pem")))
+    if not ok:
+        print("  SKIP cert generation produced no files")
+    return ok
+if not _make_cert(SRV):
+    print("SKIP: cert.pem cannot be generated here (needs openssl) — server tests skipped")
+    raise SystemExit(0)
 sys.path.insert(0, SRV)
 import database as D
 from mobile_server import MobileServer
