@@ -227,7 +227,8 @@ class CoreTabsMixin:
                 "inv_value": money(ts),
             }
             subs = {
-                "sales": "كارت: %s  •  آجل: %s" % (money(r["card"]), money(r["credit"])),
+                "sales": "كارت: %s  •  محفظة: %s  •  آجل: %s" % (
+                    money(r["card"]), money(r.get("wallet", 0)), money(r["credit"])),
                 "profit": "إجمالي الربح قبل المصروفات: %s  •  مصروفات اليوم: %s" % (money(r["profit"]), money(r["expenses"])),
                 "cash": "رصيد أول المدة يظهر في الخزنة",
                 "invoices": "فواتير مسجلة اليوم",
@@ -330,10 +331,30 @@ class CoreTabsMixin:
             for it in self.cart
             if not it.get("held")
         )
-        disc = safe_float(self.e_discount.text())
-        total = max(0.0, sub - disc)
+        disc = safe_float(self.e_discount.text()) if hasattr(self, "e_discount") else 0.0
+        pct = safe_float(self.e_disc_pct.text()) if hasattr(self, "e_disc_pct") else 0.0
+        extra = safe_float(self.e_extra_discount.text()) if hasattr(self, "e_extra_discount") else 0.0
+        err = ""
+        try:
+            disc, pct, extra, pct_amount, total = self.db._sale_totals(sub, disc, pct, extra)
+        except ValueError as e:
+            err = str(e)
+            pct_amount = 0.0
+            total = round(max(0.0, sub - disc - extra), 2)
+        total_disc = round(disc + pct_amount + extra, 2)
         self.lbl_subtotal.setText("المجموع الفرعي: %s" % money(sub))
         self.lbl_total.setText("الإجمالي: %s" % money(total))
+        if hasattr(self, "lbl_disc"):
+            if err:
+                self.lbl_disc.setText("⚠️ " + err)
+            elif total_disc:
+                self.lbl_disc.setText("إجمالي الخصم: %s%s%s" % (
+                    money(total_disc),
+                    (" — النسبة %s%% = %s" % (("%g" % pct), money(pct_amount))) if pct else "",
+                    (" — الإضافي %s" % money(extra)) if extra else "",
+                ))
+            else:
+                self.lbl_disc.setText("")
         if hasattr(self, "lbl_change"):
             paid_txt = self.e_paid.text().strip() if hasattr(self, "e_paid") else ""
             if paid_txt:
@@ -520,17 +541,11 @@ class CoreTabsMixin:
         self._refresh_customer_combo()
         row1.addWidget(self.cb_customer)
 
-        row1.addWidget(StrongBodyLabel("خصم (ج.م):"))
-        self.e_discount = LineEdit()
-        self.e_discount.setText("0")
-        self.e_discount.setFixedWidth(90)
-        self.e_discount.textChanged.connect(lambda _t: self.refresh_pos_totals())
-        row1.addWidget(self.e_discount)
-
         row1.addWidget(StrongBodyLabel("طريقة الدفع:"))
         self._pos_pay = "cash"
         self._pos_pay_group = QButtonGroup(self)
-        for val, lbl_txt in (("cash", "نقدي"), ("card", "فيزا / كارت"), ("credit", "آجل (عميل)")):
+        for val, lbl_txt in (("cash", "نقدي"), ("card", "فيزا / كارت"),
+                             ("wallet", "محفظة إلكترونية"), ("credit", "آجل (عميل)")):
             rb = RadioButton(lbl_txt)
             if val == "cash":
                 rb.setChecked(True)
@@ -546,6 +561,34 @@ class CoreTabsMixin:
         row1.addWidget(self.e_paid)
         row1.addStretch(1)
         panel.addLayout(row1)
+
+        # v6.41: invoice discount by percent, by amount, and a separate
+        # extra discount — three independent fields, one total.
+        row_disc = QHBoxLayout()
+        row_disc.setSpacing(10)
+        row_disc.addWidget(StrongBodyLabel("خصم الفاتورة:"))
+        row_disc.addWidget(BodyLabel("نسبة %"))
+        self.e_disc_pct = LineEdit()
+        self.e_disc_pct.setText("0")
+        self.e_disc_pct.setFixedWidth(70)
+        self.e_disc_pct.textChanged.connect(lambda _t: self.refresh_pos_totals())
+        row_disc.addWidget(self.e_disc_pct)
+        row_disc.addWidget(BodyLabel("أو مبلغ (ج.م)"))
+        self.e_discount = LineEdit()
+        self.e_discount.setText("0")
+        self.e_discount.setFixedWidth(90)
+        self.e_discount.textChanged.connect(lambda _t: self.refresh_pos_totals())
+        row_disc.addWidget(self.e_discount)
+        row_disc.addWidget(BodyLabel("خصم إضافي (ج.م)"))
+        self.e_extra_discount = LineEdit()
+        self.e_extra_discount.setText("0")
+        self.e_extra_discount.setFixedWidth(90)
+        self.e_extra_discount.textChanged.connect(lambda _t: self.refresh_pos_totals())
+        row_disc.addWidget(self.e_extra_discount)
+        self.lbl_disc = CaptionLabel("")
+        row_disc.addWidget(self.lbl_disc)
+        row_disc.addStretch(1)
+        panel.addLayout(row_disc)
 
         row2 = QHBoxLayout()
         row2.setSpacing(16)
@@ -837,6 +880,10 @@ class CoreTabsMixin:
         try:
             disc = strict_float(self.e_discount.text(), "الخصم")
             disc = disc if disc is not None else 0.0
+            pct = strict_float(self.e_disc_pct.text(), "نسبة الخصم") if hasattr(self, "e_disc_pct") else 0.0
+            pct = pct if pct is not None else 0.0
+            extra = strict_float(self.e_extra_discount.text(), "الخصم الإضافي") if hasattr(self, "e_extra_discount") else 0.0
+            extra = extra if extra is not None else 0.0
             paid_txt = self.e_paid.text().strip()
             paid_entered = strict_float(paid_txt, "المبلغ المدفوع") if paid_txt else None
         except ValueError as e:
@@ -848,7 +895,7 @@ class CoreTabsMixin:
                 return
             paid = paid_entered if paid_entered is not None else 0.0
             cust = [c for c in self.db.customers() if c["id"] == cust_id][0]
-            if float(cust["credit_limit"] or 0) > 0 and float(cust["balance"]) + (total - disc - paid) > float(cust["credit_limit"]):
+            if float(cust["credit_limit"] or 0) > 0 and float(cust["balance"]) + (total - paid) > float(cust["credit_limit"]):
                 messagebox.showerror("خطأ", "العميل وصل لحد الائتمان المسموح", parent=self)
                 return
         else:
@@ -861,6 +908,7 @@ class CoreTabsMixin:
                 self.username, active_cart, discount=disc,
                 payment_method=pay, customer_id=cust_id, paid=paid,
                 shift_id=self.current_shift["id"] if self.current_shift else None,
+                discount_pct=pct, extra_discount=extra,
             )
         except sqlite3.OperationalError:
             messagebox.showerror(
@@ -877,9 +925,17 @@ class CoreTabsMixin:
             msg += "\nالباقي للعميل: %s" % money(change)
         messagebox.showinfo("تم البيع", msg, parent=self)
         self.show_banner("✅ " + msg.replace("\n", "  •  "), "success")
-        self.last_receipt = (inv, list(active_cart), total2, change, pay)
+        self.last_receipt = (inv, list(active_cart), total2, change, pay,
+                             (disc, pct, extra, self.db._sale_totals(
+                                 sum(unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"])
+                                     - float(it.get("discount") or 0) for it in active_cart),
+                                 disc, pct, extra)[3]))
         self.cart = []
         self.e_discount.setText("0")
+        if hasattr(self, "e_disc_pct"):
+            self.e_disc_pct.setText("0")
+        if hasattr(self, "e_extra_discount"):
+            self.e_extra_discount.setText("0")
         self.e_paid.clear()
         self.cb_customer.setCurrentIndex(0)
         self.cart_tree_refresh()
@@ -890,13 +946,28 @@ class CoreTabsMixin:
         if not getattr(self, "last_receipt", None):
             messagebox.showinfo("تنبيه", "لا يوجد إيصال بعد — أتمم بيع أولاً", parent=self)
             return
-        inv, cart, total, change, pay = self.last_receipt
+        inv, cart, total, change, pay = self.last_receipt[:5]
+        _disc_info = self.last_receipt[5] if len(self.last_receipt) > 5 else None
         _pharmacy_name = self.db.get_setting("pharmacy_name", "صيدلية المؤسسة") or "صيدلية المؤسسة"
         lines = [_pharmacy_name, "فاتورة: %s" % inv, "-" * 34]
         for it in cart:
             up = unit_price(it["drug"], it["pack_level"])
             lines.append("%s x%s @ %s = %s" % (it["drug"]["trade_en"], it["qty_display"], money(up), money(up * float(it["qty_display"]))))
-        lines += ["-" * 34, "الإجمالي: %s" % money(total), "الباقي: %s" % money(change), "شكراً لزيارتك"]
+            _dv = (it["drug"].get("dosage_value") or "").strip()
+            if _dv:
+                lines.append("   الجرعة: %s" % _dv)
+        lines.append("-" * 34)
+        if _disc_info:
+            _d, _p, _x, _pa = _disc_info
+            if _p:
+                lines.append("خصم الفاتورة: %s%% = %s" % (("%g" % _p), money(_pa)))
+            if _d:
+                lines.append("خصم الفاتورة (مبلغ): %s" % money(_d))
+            if _x:
+                lines.append("خصم إضافي: %s" % money(_x))
+        _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل"}.get(pay, pay)
+        lines += ["الإجمالي: %s" % money(total), "طريقة الدفع: %s" % _pay_ar,
+                  "الباقي: %s" % money(change), "شكراً لزيارتك"]
         dlg = messagebox.TextViewerDialog(
             self, "إيصال %s" % inv, "\n".join(lines), width=520, height=470, monospace=True,
             extra_buttons=[("🖨️ طباعة", lambda d: self._pos_receipt_print(d, inv, lines, pay), True)],
@@ -983,6 +1054,8 @@ class CoreTabsMixin:
             ("تحديث", self.inv_refresh, False),
             ("➕ إضافة دواء", lambda: self.drug_dialog(), True),
             ("✏️ تعديل المحدد", self.drug_edit_selected, False),
+            ("📍 أماكن الأصناف", self.locations_dialog, False),
+            ("💊 الجرعات الدوائية", self.dosages_dialog, False),
             ("📋 قائمة النواقص", self.show_shortages, False),
             ("⏰ قرب انتهاء الصلاحية", self.show_expiry, False),
             ("🏷️ ملصق باركود", self.barcode_label_dialog, False),
@@ -990,13 +1063,25 @@ class CoreTabsMixin:
             b = PrimaryPushButton(label) if prim else PushButton(label)
             b.clicked.connect(cb)
             top.addWidget(b)
+        loc_row = QHBoxLayout()
+        loc_row.setContentsMargins(12, 0, 12, 8)
+        loc_row.setSpacing(8)
+        loc_row.addWidget(BodyLabel("المكان:"))
+        self.cb_inv_location = ComboBox()
+        self.cb_inv_location.setMinimumWidth(180)
+        self.cb_inv_location.currentIndexChanged.connect(lambda _i: self.inv_refresh())
+        loc_row.addWidget(self.cb_inv_location)
+        loc_row.addStretch(1)
+        self._refresh_location_filter()
+        tab.addLayout(loc_row)
         tab.addWidget(top_card)
 
         self.tree_inv = TableWidget()
         cols = ("#", "الدواء", "عربي", "المادة الفعالة", "التركيز", "الشكل", "خصم الدواء",
-                "المخزون (علبة)", "الحد الأدنى", "سعر الشراء (ج.م)", "سعر البيع (ج.م)", "باركود")
+                "المخزون (علبة)", "الحد الأدنى", "سعر الشراء (ج.م)", "سعر البيع (ج.م)", "باركود",
+                "المكان")
         widths = (45, 160, 115, 120, 80, 80, 85, 95, 85,
-                  ui_theme.price_column_width(), ui_theme.price_column_width(), 115)
+                  ui_theme.price_column_width(), ui_theme.price_column_width(), 115, 175)
         ui_theme.configure_table(self.tree_inv, cols, widths, stretch_cols=(1,), min_height=360)
         if not self.is_admin:
             self.tree_inv.setColumnHidden(9, True)
@@ -1017,11 +1102,37 @@ class CoreTabsMixin:
         tab.addLayout(btns)
         self.inv_refresh()
 
+    def _refresh_location_filter(self):
+        """Fill the inventory place filter without losing the current pick."""
+        if not hasattr(self, "cb_inv_location"):
+            return
+        cur = self.cb_inv_location.currentIndex()
+        self.cb_inv_location.blockSignals(True)
+        self.cb_inv_location.clear()
+        self.cb_inv_location.addItem("كل الأماكن")
+        self._loc_filter_ids = [None]
+        for r in self.db.locations():
+            self.cb_inv_location.addItem(("    " * r["depth"]) + r["path"])
+            self._loc_filter_ids.append(r["id"])
+        self.cb_inv_location.setCurrentIndex(cur if 0 <= cur < self.cb_inv_location.count() else 0)
+        self.cb_inv_location.blockSignals(False)
+
+    def _inv_location_filter(self):
+        try:
+            idx = self.cb_inv_location.currentIndex()
+        except Exception:
+            return None
+        ids = getattr(self, "_loc_filter_ids", [None])
+        return ids[idx] if 0 <= idx < len(ids) else None
+
     def inv_refresh(self):
         if not hasattr(self, "tree_inv"):
             return
         q = self.e_inv_search.text() if hasattr(self, "e_inv_search") else ""
         self.inv_rows = self.db.search_drugs(q, limit=500)
+        _want_loc = self._inv_location_filter()
+        if _want_loc:
+            self.inv_rows = [d for d in self.inv_rows if d.get("location_id") == _want_loc]
         barcodes = {}
         try:
             inv_ids = [d["id"] for d in self.inv_rows]
@@ -1046,6 +1157,7 @@ class CoreTabsMixin:
                 d.get("strength", ""), d.get("form", ""), discount_label(d) or "—",
                 "%.1f" % sb, d["min_stock"],
                 ui_theme.price_cell(d["buy_price"]), ui_theme.price_cell(d["sell_price"]), bc,
+                d.get("location_path") or "—",
             ))
             if sb <= d["min_stock"]:
                 styles.append((p["danger"], p["danger_bg"]))
@@ -1294,6 +1406,8 @@ class CoreTabsMixin:
                 form.addWidget(ent)
                 fields[key] = ent
 
+        master = self.add_master_fields(form, drug)
+
         form.addWidget(BodyLabel("خصم الدواء الافتراضي (يُطبق تلقائياً عند البيع):"))
         disc_state = {"type": "none"}
         if drug:
@@ -1321,6 +1435,7 @@ class CoreTabsMixin:
                 messagebox.showerror("خطأ", "الاسم التجاري مطلوب", parent=win)
                 return
             data = {k: v.text().strip() for k, v in fields.items()}
+            data.update(master["values"]())
             data["discount_type"] = disc_state["type"]
             data["discount_value"] = e_disc_val.text().strip() or "0"
             try:
@@ -1345,6 +1460,7 @@ class CoreTabsMixin:
                 messagebox.showerror("خطأ", str(e), parent=win)
                 return
             win.accept()
+            self._refresh_location_filter()
             self.inv_refresh()
             self.pos_search_refresh()
             if messagebox.askyesno("تم الحفظ", "تم الحفظ بنجاح.\nهل تريد طباعة ملصق باركود الصيدلية لهذا الدواء الآن؟", parent=self):

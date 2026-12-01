@@ -164,17 +164,22 @@ class OpsTabsMixin:
             self.lbl_rep.setText("⚠️ %s" % e)
             return
         self.lbl_rep.setText(
-            "تقرير يوم %s\nعدد الفواتير: %d | إجمالي المبيعات: %s | نقدي: %s | كارت: %s | آجل: %s\n"
+            "تقرير يوم %s\nعدد الفواتير: %d | إجمالي المبيعات: %s | نقدي: %s | كارت: %s | محفظة: %s | آجل: %s\n"
             "الربح (بيع − تكلفة): %s | المصروفات: %s | صافي الربح: %s\n"
             "مرتجع مشتريات اليوم: %s (%d عملية)"
             % (
                 r["date"], r["count"], money(r["total"]), money(r["cash"]), money(r["card"]),
-                money(r["credit"]), money(r["profit"]), money(r["expenses"]), money(r["net_profit"]),
+                money(r.get("wallet", 0)), money(r["credit"]), money(r["profit"]),
+                money(r["expenses"]), money(r["net_profit"]),
                 money(r.get("purchase_returns_total", 0)), r.get("purchase_returns_count", 0),
             )
         )
         try:
-            self.rep_cards["total"].set_values(money(r["total"]), "نقدي %s • كارت %s • آجل %s" % (money(r["cash"]), money(r["card"]), money(r["credit"])))
+            self.rep_cards["total"].set_values(
+                money(r["total"]),
+                "نقدي %s • كارت %s • محفظة %s • آجل %s" % (
+                    money(r["cash"]), money(r["card"]), money(r.get("wallet", 0)),
+                    money(r["credit"])))
             self.rep_cards["profit"].set_values(money(r["profit"]), "المصروفات: %s" % money(r["expenses"]))
             self.rep_cards["count"].set_values(str(r["count"]), "فواتير مكتملة")
             self.rep_cards["net"].set_values(money(r["net_profit"]), "بعد خصم المصروفات")
@@ -517,7 +522,7 @@ class OpsTabsMixin:
         f1.addWidget(self._inv_src)
         f1.addWidget(BodyLabel("الدفع:"))
         self._inv_pay = ComboBox()
-        self._inv_pay.addItems(["الكل", "نقدي", "كارت", "آجل"])
+        self._inv_pay.addItems(["الكل", "نقدي", "كارت", "محفظة", "آجل"])
         f1.addWidget(self._inv_pay)
         f1.addStretch(1)
         lay.addLayout(f1)
@@ -578,7 +583,8 @@ class OpsTabsMixin:
 
     def _inv_filters(self):
         src = {"الكل": None, "كمبيوتر": "pc", "موبايل": "mobile"}.get(self._inv_src.currentText())
-        pay = {"الكل": None, "نقدي": "cash", "كارت": "card", "آجل": "credit"}.get(self._inv_pay.currentText())
+        pay = {"الكل": None, "نقدي": "cash", "كارت": "card", "محفظة": "wallet",
+               "آجل": "credit"}.get(self._inv_pay.currentText())
         return dict(
             date_from=self._inv_from.text().strip() or None,
             date_to=self._inv_to.text().strip() or None,
@@ -606,7 +612,8 @@ class OpsTabsMixin:
             for s in self._inv_rows:
                 dt = (s.get("created_at") or s.get("date") or "").replace("T", " ")
                 src = "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️"
-                pay = {"cash": "نقدي", "card": "كارت", "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
+                pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                       "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
                 printed = "🖨️ مطبوعة" if s.get("printed_at") else "⏳ بانتظار الطباعة"
                 rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
             ui_theme.set_table_rows(self._inv_tree, rows)
@@ -655,7 +662,8 @@ class OpsTabsMixin:
                 s["invoice_no"], (s.get("created_at") or s.get("date") or "").replace("T", " "),
                 s.get("customer_name") or "عميل نقدي", s.get("cashier") or "",
                 "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️",
-                {"cash": "نقدي", "card": "كارت", "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or ""),
+                {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                 "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or ""),
                 money(s.get("paid", s["total"])),
                 "🖨️ مطبوعة %s" % s["printed_at"] if s.get("printed_at") else "⏳ بانتظار الطباعة",
             )
@@ -842,7 +850,7 @@ class OpsTabsMixin:
         payf.addWidget(e_paid)
         payf.addWidget(BodyLabel("الدفع:"))
         cmb_pay = ComboBox()
-        cmb_pay.addItems(["cash", "card", "credit"])
+        cmb_pay.addItems(["cash", "card", "wallet", "credit"])
         cmb_pay.setCurrentText(sale.get("payment_method") or "cash")
         payf.addWidget(cmb_pay)
         payf.addWidget(BodyLabel("العميل:"))

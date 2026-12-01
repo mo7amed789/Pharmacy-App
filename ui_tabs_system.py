@@ -881,14 +881,31 @@ class SystemTabsMixin:
             if _ld:
                 _txt += "  (خصم: %s)" % money(_ld)
             lines.append(_txt)
+            _dv = (it.get("dosage_value") or "").strip()
+            if _dv:
+                lines.append("   الجرعة: %s" % _dv)
         lines.append("-" * 34)
-        _total_disc = _line_disc_total + float(sale.get("discount") or 0)
+        _inv_disc = self.db.sale_discount_total(sale)
+        _total_disc = _line_disc_total + _inv_disc
         if _total_disc:
             lines.append("المجموع قبل الخصم: %s" % money(float(sale["subtotal"] or 0) + _line_disc_total))
             lines.append("خصم الأصناف: %s" % money(_line_disc_total))
-            lines.append("خصم الفاتورة: %s" % money(sale["discount"]))
+            _pct = float(sale["discount_pct"] or 0) if "discount_pct" in sale.keys() else 0.0
+            if _pct:
+                lines.append("خصم الفاتورة: %s%% = %s" % (("%g" % _pct),
+                                                          money(round(float(sale["subtotal"] or 0) * _pct / 100.0, 2))))
+            if float(sale["discount"] or 0):
+                lines.append("خصم الفاتورة (مبلغ): %s" % money(sale["discount"]))
+            _extra = float(sale["extra_discount"] or 0) if "extra_discount" in sale.keys() else 0.0
+            if _extra:
+                lines.append("خصم إضافي: %s" % money(_extra))
             lines.append("إجمالي الخصم: %s" % money(_total_disc))
-        lines += ["الإجمالي: %s" % money(sale["total"]), "المدفوع: %s   الباقي: %s" % (money(sale["paid"]), money(sale["change_amount"])), "شكراً لزيارتك"]
+        _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                   "credit": "آجل"}.get(sale.get("payment_method"), sale.get("payment_method") or "")
+        lines += ["الإجمالي: %s" % money(sale["total"]),
+                  "الدفع: %s — المدفوع: %s   الباقي: %s" % (
+                      _pay_ar, money(sale["paid"]), money(sale["change_amount"])),
+                  "شكراً لزيارتك"]
         return lines
 
     def mobile_show_receipt(self):

@@ -1791,7 +1791,7 @@ def _make_handler(db_path, req_log=None):
             # paid used to be silently coerced (to cash / 0 / full
             # payment). Now they are a clear 400.
             payment = str(data.get("payment") or "cash").strip()
-            if payment not in ("cash", "card", "credit"):
+            if payment not in ("cash", "card", "credit", "wallet"):
                 self._send_json(400, {"error": "طريقة دفع غير صالحة"})
                 return
             customer_id = data.get("customer_id")
@@ -1863,7 +1863,7 @@ def _make_handler(db_path, req_log=None):
             # payment / garbage discount / garbage paid are now a
             # clear 400 instead of silent coercion.
             payment = str(data.get("payment") or "cash").strip()
-            if payment not in ("cash", "card", "credit"):
+            if payment not in ("cash", "card", "credit", "wallet"):
                 self._send_json(400, {"error": "طريقة دفع غير صالحة"})
                 return
             customer_id = data.get("customer_id")
