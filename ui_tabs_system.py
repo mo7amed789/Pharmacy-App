@@ -1691,14 +1691,15 @@ class SystemTabsMixin:
         if not st["has_key"]:
             parts.append("⚠️ مفيش كلمة سر محفوظة — اضغط «كلمة السر (مرة واحدة)».")
         if st["last"]:
-            parts.append("آخر نسخة ناجحة: %s — %s (%s)" % (
-                st["last"], os.path.basename(st["last_path"] or ""),
+            parts.append("آخر نسخة ناجحة: %s" % st["last"])
+            parts.append("الملف: %s (%s)" % (
+                os.path.basename(st["last_path"] or ""),
                 secure_backup.human_size(st["last_size"])))
         elif st["folder"] and st["has_key"]:
             parts.append("لسه مفيش نسخة مشفّرة — أول واحدة هتشتغل تلقائيًا.")
         if st["error"]:
             parts.append("⚠️ آخر محاولة فشلت: %s" % st["error"])
-        self.lbl_sb.setText("  •  ".join(parts))
+        self.lbl_sb.setText("\n".join(parts))
 
     def secure_backup_pick_folder(self):
         try:
