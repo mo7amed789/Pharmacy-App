@@ -79,7 +79,8 @@ def main():
                  "test_terms_v659.py", "test_empty_v660.py",
                  "test_reports_fit_v661.py", "test_expiry_v662.py",
                  "test_credit_v663.py", "test_shiftcount_v665.py",
-                 "test_labels_v666.py"):
+                 "test_labels_v666.py",
+                 "test_securebackup_v667.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",

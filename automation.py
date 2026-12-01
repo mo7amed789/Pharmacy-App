@@ -91,6 +91,20 @@ def tick(db_path):
                 db.set_setting(K_BACKUP_ERROR, str(e))
                 db.audit("", "auto_backup_failed", str(e)[:300])
                 db.syslog("error", "automation", "auto_backup_failed", str(e)[:300])
+        # v6.67: النسخة المشفّرة اليومية على مجلد تاني — نفس الخيط، نفس القواعد:
+        # تفشل بهدوء وتتسجل، وماتوقفش البرنامج أبداً.
+        try:
+            import secure_backup
+            from app_helpers import BASE
+            if secure_backup.due(db):
+                res = secure_backup.run_daily(db, BASE, db_path)
+                done.append("secure_backup" if res.get("ok") else "secure_backup_failed")
+        except Exception as e:
+            try:
+                db.set_setting(secure_backup.K_ERROR, str(e)[:300])
+                db.syslog("error", "automation", "secure_backup_crashed", str(e)[:300])
+            except Exception:
+                pass
         if (db.get_setting(K_SYNC_ENABLED, "1") != "0"
                 and supabase_client.is_configured() and sync_due(db)):
             try:
