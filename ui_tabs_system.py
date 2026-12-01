@@ -1313,6 +1313,45 @@ class SystemTabsMixin:
         l_sec.addWidget(self.lbl_backup)
         f.addWidget(c_sec)
 
+        # v6.67: نسخة احتياطية مشفّرة كل يوم على مجلد تاني (فلاشة/درايف)
+        import secure_backup
+        c_sb = CardWidget()
+        l_sb = QVBoxLayout(c_sb)
+        l_sb.setContentsMargins(14, 12, 14, 12)
+        l_sb.setSpacing(8)
+        l_sb.addWidget(StrongBodyLabel("🔒 نسخة احتياطية مشفّرة كل يوم — على مجلد تاني"))
+        l_sb.addWidget(CaptionLabel(
+            "نسخة كاملة من قاعدة البيانات، مشفّرة، تتكتب لوحدها مرة كل 24 ساعة في "
+            "المجلد اللي تختاره (فلاشة أو مجلد على درايف)، والقديم بيتشال لوحده. "
+            "مفيش إنترنت ومفيش رفع لأي مكان."))
+        row_sb = QHBoxLayout()
+        row_sb.setSpacing(8)
+        self.btn_sb_folder = PushButton("📁 اختيار المجلد")
+        self.btn_sb_folder.clicked.connect(self.secure_backup_pick_folder)
+        row_sb.addWidget(self.btn_sb_folder)
+        row_sb.addWidget(BodyLabel("الاحتفاظ:"))
+        self.cb_sb_keep = ComboBox()
+        for _d in (3, 7, 14, 30):
+            self.cb_sb_keep.addItem("%d يوم" % _d, userData=_d)
+        self.cb_sb_keep.currentIndexChanged.connect(lambda _i: self.secure_backup_save_settings())
+        row_sb.addWidget(self.cb_sb_keep)
+        self.chk_sb_enabled = CheckBox("مفعّلة")
+        self.chk_sb_enabled.stateChanged.connect(lambda _s: self.secure_backup_save_settings())
+        row_sb.addWidget(self.chk_sb_enabled)
+        self.btn_sb_key = PushButton("🔑 كلمة السر (مرة واحدة)")
+        self.btn_sb_key.clicked.connect(self.secure_backup_set_key)
+        row_sb.addWidget(self.btn_sb_key)
+        self.btn_sb_now = PrimaryPushButton("🔒 نسخة مشفّرة الآن")
+        self.btn_sb_now.clicked.connect(self.secure_backup_now)
+        row_sb.addWidget(self.btn_sb_now)
+        row_sb.addStretch(1)
+        l_sb.addLayout(row_sb)
+        self.lbl_sb = CaptionLabel("")
+        self.lbl_sb.setWordWrap(True)
+        l_sb.addWidget(self.lbl_sb)
+        f.addWidget(c_sb)
+        QTimer.singleShot(400, self.secure_backup_refresh_status)
+
         # Catalog Sources & Cloud Sync Card
         import catalog_sources
         catalog_sources.build_notice(f)
@@ -1615,6 +1654,117 @@ class SystemTabsMixin:
         lay.addWidget(b)
         ui_theme.fit_dialog_widget(win, 400, 380)
         win.exec()
+
+    # ------------------------------------------------ v6.67 نسخة مشفّرة يومية
+    def _sb_base(self):
+        from app_helpers import BASE
+        return BASE
+
+    def secure_backup_refresh_status(self):
+        """سطر الحالة: آخر نسخة نجحت إمتى وفين، أو سبب الفشل."""
+        try:
+            import secure_backup
+            st = secure_backup.status(self.db, self._sb_base())
+        except Exception as e:
+            if hasattr(self, "lbl_sb"):
+                self.lbl_sb.setText("تعذر قراءة حالة النسخة المشفّرة: %s" % e)
+            return
+        if hasattr(self, "cb_sb_keep"):
+            idx = self.cb_sb_keep.findData(st["keep_days"])
+            if idx >= 0 and idx != self.cb_sb_keep.currentIndex():
+                self.cb_sb_keep.blockSignals(True)
+                self.cb_sb_keep.setCurrentIndex(idx)
+                self.cb_sb_keep.blockSignals(False)
+        if hasattr(self, "chk_sb_enabled"):
+            self.chk_sb_enabled.blockSignals(True)
+            self.chk_sb_enabled.setChecked(st["enabled"])
+            self.chk_sb_enabled.blockSignals(False)
+        if not hasattr(self, "lbl_sb"):
+            return
+        parts = []
+        if not st["crypto"]:
+            parts.append("⚠️ " + secure_backup.crypto_error().replace("\n", " "))
+        if not st["folder"]:
+            parts.append("لم يتم اختيار مجلد بعد — النسخة اليومية مش هتشتغل قبل كده.")
+        else:
+            parts.append("المجلد: %s" % st["folder"])
+        if not st["has_key"]:
+            parts.append("⚠️ مفيش كلمة سر محفوظة — اضغط «كلمة السر (مرة واحدة)».")
+        if st["last"]:
+            parts.append("آخر نسخة ناجحة: %s — %s (%s)" % (
+                st["last"], os.path.basename(st["last_path"] or ""),
+                secure_backup.human_size(st["last_size"])))
+        elif st["folder"] and st["has_key"]:
+            parts.append("لسه مفيش نسخة مشفّرة — أول واحدة هتشتغل تلقائيًا.")
+        if st["error"]:
+            parts.append("⚠️ آخر محاولة فشلت: %s" % st["error"])
+        self.lbl_sb.setText("  •  ".join(parts))
+
+    def secure_backup_pick_folder(self):
+        try:
+            import secure_backup
+            cur = self.db.get_setting(secure_backup.K_FOLDER, "") or ""
+            from PySide6.QtWidgets import QFileDialog
+            path = QFileDialog.getExistingDirectory(
+                self, "اختار مجلد النسخ الاحتياطي", cur or "")
+            if not path:
+                return
+            self.db.set_setting(secure_backup.K_FOLDER, path)
+            self.db.audit(self.username, "secure_backup_folder", path)
+            self.secure_backup_refresh_status()
+        except Exception as e:
+            messagebox.showerror("خطأ", "تعذر اختيار المجلد: %s" % e, parent=self)
+
+    def secure_backup_save_settings(self):
+        try:
+            import secure_backup
+            self.db.set_setting(secure_backup.K_ENABLED,
+                                "1" if self.chk_sb_enabled.isChecked() else "0")
+            self.db.set_setting(secure_backup.K_KEEP, int(self.cb_sb_keep.currentData() or 7))
+        except Exception:
+            pass
+        self.secure_backup_refresh_status()
+
+    def secure_backup_set_key(self):
+        """كلمة السر مرة واحدة، وتتحفظ محمية — مش هنسأل تاني كل يوم."""
+        import secure_backup
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+        pw, ok = QInputDialog.getText(
+            self, "كلمة سر النسخة المشفّرة",
+            "كلمة السر (8 حروف على الأقل).\n"
+            "هتتحفظ مرة واحدة على الجهاز ومش هنسألك كل يوم.\n"
+            "اكتبها في مكان آمن — من غيرها مفيش استرجاع للنسخة.",
+            QLineEdit.Password)
+        if not ok or not pw:
+            return
+        try:
+            how, warn = secure_backup.save_passphrase(self._sb_base(), pw)
+            self.db.audit(self.username, "secure_backup_key", how)
+            msg = "تم حفظ كلمة السر."
+            if warn:
+                msg += "\n\n" + warn
+            messagebox.showinfo("تم", msg, parent=self)
+        except Exception as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+        self.secure_backup_refresh_status()
+
+    def secure_backup_now(self):
+        try:
+            import secure_backup
+            from app_helpers import BASE
+        except Exception as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+            return
+        res = secure_backup.run_daily(self.db, BASE, self.db.path)
+        if res["ok"]:
+            extra = ("\nاتشال %d نسخة قديمة." % len(res["removed"])) if res["removed"] else ""
+            messagebox.showinfo(
+                "تمت النسخة المشفّرة",
+                "النسخة اتكتبت واتفحصت:\n%s\nالحجم: %s%s" % (
+                    res["path"], secure_backup.human_size(res["size"]), extra), parent=self)
+        else:
+            messagebox.showerror("النسخة المشفّرة لم تتم", res["msg"], parent=self)
+        self.secure_backup_refresh_status()
 
     def do_backup(self):
         if not self.is_admin:
