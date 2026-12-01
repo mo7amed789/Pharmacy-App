@@ -432,6 +432,58 @@ def build_escpos_receipt(lines, width_chars=48, kick=False,
     return bytes(out)
 
 
+def escpos_qr(data, module_size=6, ec=0x31):
+    """أمر QR الأصلي في ESC/POS (GS ( k) — الطابعة بترسمه بنفسها.
+
+    ec: 0x31 = مستوى M. module_size: 1..16 (6 مناسب لإيصال 80مم).
+    بيرجع b"" لو النص فاضي.
+    """
+    data = (data or "").strip()
+    if not data:
+        return b""
+    raw = data.encode("utf-8")
+    out = bytearray()
+    # اختيار الموديل + حجم الموديول + مستوى التصحيح
+    out += b"\x1d\x28\x6b\x04\x00\x31\x41" + bytes([max(1, min(16, int(module_size))) & 0xFF,
+                                                          ec & 0xFF])
+    # تخزين البيانات
+    n = len(raw) + 3
+    out += b"\x1d\x28\x6b" + bytes([n & 0xFF, (n >> 8) & 0xFF]) + b"\x31\x50\x30" + raw
+    # طباعته
+    out += b"\x1d\x28\x6b\x03\x00\x31\x51\x30"
+    return bytes(out)
+
+
+def build_escpos_delivery_slip(lines, qr_data, width_chars=48,
+                               cp864_page=DEFAULT_CP864_PAGE,
+                               cp1256_page=DEFAULT_CP1256_PAGE,
+                               module_size=6):
+    """إيصال طلبية دليفري: نفس إيصال الكاشير + QR قبل القص.
+
+    الـQR جواه رابط صفحة السواق ورقم الطلبية، فالسواق بيمسحه بكاميرا
+    الموبايل فيفتحله الصفحة والطلبيه متسجلة، وبيكتب كوده هو.
+    """
+    out = bytearray(ESC_INIT)
+    current_page = None
+    for raw in lines:
+        bold = raw.startswith(_BOLD_PREFIXES)
+        for wline in _wrap_logical(raw, width_chars):
+            page, data = _encode_line(wline, cp864_page, cp1256_page)
+            if page != current_page:
+                out += b"\x1b\x74" + bytes([page & 0xFF])
+                current_page = page
+            if bold:
+                out += b"\x1b\x45\x01"
+            out += data + b"\n"
+            if bold:
+                out += b"\x1b\x45\x00"
+    qr = escpos_qr(qr_data, module_size=module_size)
+    if qr:
+        out += b"\n" + qr
+    out += b"\n\n" + ESC_CUT
+    return bytes(out)
+
+
 def build_escpos_label(name, price_text, barcode, size="50x25",
                        width_chars=48,
                        cp864_page=DEFAULT_CP864_PAGE,
