@@ -825,6 +825,11 @@ class StatCard(CardWidget):
             self.lbl_title.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
             self.lbl_value.setLayoutDirection(Qt.LeftToRight)
             self.lbl_value.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter)
+            # v6.64: القيمة مش بتتساب لمسحة الاتجاه التلقائية. الرقم اللي
+            # آخره «ج.م» كان بيتقرأ كنص عربي فالمسحة بتقلبه يمين، والكروت
+            # كانت بتختلف عن بعضها على نفس الشاشة (الأرقام بس شمال،
+            # والفلوس يمين). القيمة هنا ليها اتجاه ثابت بقصد.
+            self.lbl_value.setProperty("bidiLocked", True)
             self.lbl_sub.setLayoutDirection(Qt.RightToLeft)
             self.lbl_sub.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
         except Exception:
