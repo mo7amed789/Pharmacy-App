@@ -1138,6 +1138,13 @@ class SystemTabsMixin:
         b_ph.clicked.connect(self.save_pharmacy_name)
         l_ph.addWidget(b_ph, 0, Qt.AlignLeft)
         f.addWidget(c_ph)
+        # v6.92: كارت الترخيص — للمدير بس. عرض وحفظ المفتاح، مفيش أي حجب.
+        if getattr(self, "is_admin", False):
+            try:
+                import licence_ui
+                f.addWidget(licence_ui.build_licence_card(self.db))
+            except Exception:
+                pass
 
         # Theme & Customization
         c_th = CardWidget()
