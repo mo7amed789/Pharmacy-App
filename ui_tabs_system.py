@@ -1085,6 +1085,19 @@ class SystemTabsMixin:
         self.e_pharmacy_phone = LineEdit()
         self.e_pharmacy_phone.setText(self.db.get_setting("pharmacy_phone", ""))
         l_ph.addWidget(self.e_pharmacy_phone)
+        l_ph.addWidget(CaptionLabel("تنبيه الصلاحية (بالأيام) — قريب / بعيد:"))
+        _erow = QHBoxLayout()
+        self.e_exp_near = LineEdit()
+        self.e_exp_near.setText(str(self.db.get_setting("expiry_near_days", "90") or "90"))
+        self.e_exp_near.setFixedWidth(90)
+        self.e_exp_far = LineEdit()
+        self.e_exp_far.setText(str(self.db.get_setting("expiry_far_days", "180") or "180"))
+        self.e_exp_far.setFixedWidth(90)
+        _erow.addWidget(self.e_exp_near)
+        _erow.addWidget(self.e_exp_far)
+        _erow.addStretch(1)
+        l_ph.addLayout(_erow)
+        l_ph.addWidget(CaptionLabel("افتراضي 90 (3 شهور) و180 (6 شهور) — التنبيه عرض فقط، مفيش أي شطب تلقائي لأي كمية."))
         b_ph = PrimaryPushButton("حفظ اسم وتليفون الصيدلية")
         b_ph.clicked.connect(self.save_pharmacy_name)
         l_ph.addWidget(b_ph, 0, Qt.AlignLeft)
@@ -1419,9 +1432,22 @@ class SystemTabsMixin:
     def save_pharmacy_name(self):
         self.db.set_setting("pharmacy_name", self.e_pharmacy.text().strip())
         self.db.set_setting("pharmacy_phone", self.e_pharmacy_phone.text().strip())
+        # v6.62: عتبات تنبيه الصلاحية — أرقام صحيحة موجبة، والبعيد مش أقل من القريب
+        try:
+            near = int(self.e_exp_near.text().strip() or "90")
+            far = int(self.e_exp_far.text().strip() or "180")
+            if near <= 0 or far <= 0:
+                raise ValueError
+        except Exception:
+            messagebox.showerror("خطأ", "عتبة الصلاحية لازم تكون عدد أيام أكبر من صفر", parent=self)
+            return
+        if far < near:
+            far = near
+        self.db.set_setting("expiry_near_days", near)
+        self.db.set_setting("expiry_far_days", far)
         self.db.conn.commit()
         self.update_topbar()
-        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية", parent=self)
+        messagebox.showinfo("تم", "تم حفظ اسم وتليفون الصيدلية وعتبات تنبيه الصلاحية", parent=self)
 
     def save_printer_settings(self):
         if receipt_printer is None:
