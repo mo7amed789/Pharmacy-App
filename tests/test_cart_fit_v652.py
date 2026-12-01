@@ -15,7 +15,7 @@ sys.path.insert(0, APP)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 QAPP = QApplication.instance() or QApplication([])
-NEEDED = ("الدواء", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)")
+NEEDED = ("الصنف", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)")
 
 
 def pump(seconds=0.3):

@@ -20,7 +20,10 @@ from excel_export import write_xlsx  # noqa: F401  (re-exported for callers)
 
 
 def _stamp(day=None):
-    return day or datetime.date.today().isoformat()
+    """v6.63: تاريخ الطباعة بصيغة يوم/شهر/سنة زي باقي الشاشات (كان ISO)."""
+    if day:
+        return day
+    return datetime.date.today().strftime("%d/%m/%Y")
 
 
 def a4_html(title, header, rows, totals=None, subtitle="", pharmacy="صيدلية المؤسسة"):

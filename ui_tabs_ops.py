@@ -1459,8 +1459,12 @@ class OpsTabsMixin:
         run()
         win.exec()
 
-    def _choose_print_variant(self, title, header, rows, totals=None, subtitle=""):
-        """A4 / مختصر / 80mm — the three variants the pharmacy asked for."""
+    def _choose_print_variant(self, title, header, rows, totals=None, subtitle="", thermal=None):
+        """A4 / مختصر / 80mm — the three variants the pharmacy asked for.
+
+        v6.63: thermal=دالة اختيارية تبني سطور الـ80مم بنفسها، للقوائم اللي
+        أعمدتها كتير (الصلاحية وكشف الحساب) — السطر الواحد في 80مم بيتقص
+        عند 42 حرف، فالجدول كان بيطلع ناقص. لو مفيش دالة بنستخدم الجدول."""
         win = QDialog(self)
         win.setWindowTitle("طباعة — %s" % title)
         win.setLayoutDirection(Qt.RightToLeft)
@@ -1472,18 +1476,24 @@ class OpsTabsMixin:
         lay.addWidget(StrongBodyLabel("اختر صيغة الطباعة:"))
         lay.addWidget(CaptionLabel("%s — %s" % (title, len(rows) or 0)))
 
+        _ph = self.db.get_setting("pharmacy_name", "صيدلية المؤسسة") or "صيدلية المؤسسة"
+
         def do_a4():
-            ok, msg = report_tools.print_a4(self, title, header, rows, totals, subtitle)
+            ok, msg = report_tools.print_a4(self, title, header, rows, totals, subtitle, pharmacy=_ph)
             win.accept()
             messagebox.showinfo("الطباعة", msg, parent=self)
 
         def do_brief():
-            ok, msg = report_tools.print_a4(self, title, header, [], totals, subtitle)
+            ok, msg = report_tools.print_a4(self, title, header, [], totals, subtitle, pharmacy=_ph)
             win.accept()
             messagebox.showinfo("الطباعة", msg, parent=self)
 
         def do_80mm():
-            lines = report_tools.thermal_lines(title, header, rows, totals, subtitle)
+            if thermal is not None:
+                lines = thermal(title, header, rows, totals, subtitle, _ph)
+            else:
+                lines = report_tools.thermal_lines(title, header, rows, totals, subtitle,
+                                                   pharmacy=_ph)
             ok, msg, path = self._print_lines(
                 lines, "report_%s.txt" % re.sub(r"[^0-9A-Za-z]+", "_", title)[:40])
             win.accept()
