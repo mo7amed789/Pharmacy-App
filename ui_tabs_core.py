@@ -13,15 +13,18 @@ import re
 import sqlite3
 import time as _t
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QItemSelectionModel, QTimer, Qt, QUrl
+from PySide6.QtGui import QImage, QPixmap, QTextDocument
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QButtonGroup,
     QDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
+    QTableWidgetItem,
+    QTextBrowser,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -1194,6 +1197,7 @@ class CoreTabsMixin:
         for text, fn in [
             ("عرض التشغيلات / الصلاحية للصنف المحدد", self.show_batches),
             ("جرد / تعديل كمية (بموافقة المدير)", self.adjust_stock_dialog),
+            ("🏷️ ملصقات الرفوف (ورقة A4)", self.shelf_labels_dialog),
             ("تصدير الأدوية CSV", self.export_drugs),
         ]:
             b = PushButton(text)
@@ -1267,6 +1271,320 @@ class CoreTabsMixin:
             else:
                 styles.append(None)
         ui_theme.set_table_rows(self.tree_inv, rows, styles)
+
+    # ------------------------------------------------------------ v6.66
+    # ملصقات الرفوف: ورقة A4 فيها ملصق لكل صنف (اسم + سعر + باركود).
+    # الملصق الواحد كان موجود من زمان (barcode_label_dialog_for)؛ ده
+    # اللي بيتلزق على الرف بالعشرات، فبيتطبع ورقة كاملة مرة واحدة.
+
+    def shelf_labels_dialog(self):
+        win = self._shelf_labels_win()
+        win.exec()
+
+    def _shelf_labels_win(self):
+        pharmacy = self.db.get_setting("pharmacy_name", "صيدلية المؤسسة") or "صيدلية المؤسسة"
+        phone = self.db.get_setting("pharmacy_phone", "") or ""
+
+        win = QDialog(self)
+        win.setWindowTitle("ملصقات الرفوف — ورقة كاملة")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 1080, 700)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+        lay.addWidget(SubtitleLabel("🏷️ ملصقات الرفوف — ورقة A4"))
+        lay.addWidget(CaptionLabel(
+            "اختار الأصناف، وكل ملصق فيه الاسم والسعر والباركود — والورقة تتطبع كلها مرة واحدة."))
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(BodyLabel("بحث:"))
+        e_search = SearchLineEdit()
+        e_search.setPlaceholderText("اسم الصنف أو المادة الفعالة أو الباركود...")
+        e_search.setMinimumWidth(240)
+        row.addWidget(e_search, 1)
+        b_all = PushButton("تحديد الكل")
+        b_none = PushButton("إلغاء التحديد")
+        row.addWidget(b_all)
+        row.addWidget(b_none)
+        lay.addLayout(row)
+
+        tree = TableWidget()
+        ui_theme.configure_table(
+            tree, ("#", "الصنف", "عربي", "سعر البيع (ج.م)", "باركود"),
+            (45, 260, 170, ui_theme.price_column_width(), 190),
+            stretch_cols=(1,), min_height=260, drop_cols=(2,))
+        # v6.66: تحديد أكتر من صنف بالماوس (Ctrl/Shift) — الجدول ده للاختيار،
+        # ومفيش أي تعديل على الصنف نفسه من هنا.
+        tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        tree.setSelectionBehavior(QAbstractItemView.SelectRows)
+        # لون علامة التحديد في الجدول = لون التطبيق (بدل ما الجدول يروح
+        # يدوّر على لون الثيم، اللي مش مظبوط في كل بيئة)
+        try:
+            _acc = ui_theme.palette(self.theme_name, self.ui_accent)["accent"]
+            tree.delegate.setCheckedColor(_acc, _acc)
+        except Exception:
+            pass
+        lay.addWidget(tree, 1)
+
+        lbl_count = CaptionLabel("لم يتم اختيار أصناف بعد — اضغط على الصنف، وCtrl أو Shift لأكتر من صنف")
+        lbl_count.setAlignment(Qt.AlignRight)
+        lay.addWidget(lbl_count)
+
+        opts = QHBoxLayout()
+        opts.setSpacing(10)
+        opts.addWidget(BodyLabel("مقاس الورقة:"))
+        cb_preset = ComboBox()
+        for _label, _key in (("A4 — 3×8 (24 ملصق 70×36)", "a4_3x8"),
+                             ("A4 — 4×10 (40 ملصق 48×25)", "a4_4x10"),
+                             ("A4 — 2×7 (14 ملصق 99×38)", "a4_2x7")):
+            cb_preset.addItem(_label, userData=_key)
+        cb_preset.setMinimumWidth(235)
+        opts.addWidget(cb_preset)
+        opts.addWidget(BodyLabel("نسخ لكل صنف:"))
+        cb_copies = ComboBox()
+        for _n in (1, 2, 3, 5, 10):
+            cb_copies.addItem(str(_n), userData=_n)
+        opts.addWidget(cb_copies)
+        chk_price = CheckBox("السعر")
+        chk_price.setChecked(True)
+        chk_ar = CheckBox("الاسم العربي")
+        chk_ar.setChecked(True)
+        chk_gen = CheckBox("باركود داخلي للي مالوش باركود")
+        chk_gen.setChecked(True)
+        for _w in (chk_price, chk_ar, chk_gen):
+            opts.addWidget(_w)
+        opts.addStretch(1)
+        lay.addLayout(opts)
+        lay.addWidget(CaptionLabel("هيظهر على الملصق: %s%s" % (
+            pharmacy, (" — " + phone) if phone else "")))
+        if not phone:
+            lay.addWidget(CaptionLabel(
+                "⚠️ مفيش تليفون للصيدلية في الإعدادات — الملصق هيطبع من غير تليفون."))
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        b_prev = PushButton("👁️ معاينة الورقة")
+        b_a4 = PrimaryPushButton("🖨️ طباعة ورقة A4")
+        b_80 = PushButton("🖨️ طباعة 80مم (قائمة)")
+        b_close = PushButton("إغلاق")
+        for _b in (b_prev, b_a4, b_80):
+            btns.addWidget(_b)
+        btns.addStretch(1)
+        btns.addWidget(b_close)
+        lay.addLayout(btns)
+
+        state = {"rows": []}
+
+        def _selected():
+            """الأصناف المختارة بالترتيب اللي في القائمة."""
+            picked = set()
+            for idx in tree.selectionModel().selectedRows():
+                r = idx.row()
+                if 0 <= r < len(state["rows"]):
+                    picked.add(state["rows"][r]["id"])
+            return [d for d in state["rows"] if d["id"] in picked]
+
+        def _mark_selection():
+            """علامة ✓ وتظليل خفيف للصفوف المختارة — الجدول ده بيتحدد منه
+            بالماوس، ولازم اللي مختاره يبان من غير ما يمرّر على كل صف."""
+            sel = {idx.row() for idx in tree.selectionModel().selectedRows()}
+            for r in range(tree.rowCount()):
+                it = tree.item(r, 1)
+                if it is None or r >= len(state["rows"]):
+                    continue
+                base = str(state["rows"][r]["trade_en"] or "")
+                want = ("✓ " + base) if r in sel else base
+                if it.text() != want:
+                    it.setText(want)
+
+        def _update_count():
+            _mark_selection()
+            n = len(_selected())
+            cols, rows = report_tools.sheet_grid(cb_preset.currentData() or "a4_3x8")
+            copies = int(cb_copies.currentData() or 1)
+            labels = n * copies
+            sheets = (labels + cols * rows - 1) // (cols * rows) if labels else 0
+            lbl_count.setText(
+                "المختار: %d صنف — %d ملصق — %d ورقة A4" % (n, labels, sheets)
+                if n else
+                "لم يتم اختيار أصناف بعد — اضغط على الصنف، وCtrl أو Shift لأكتر من صنف")
+
+        def load():
+            rows = self.db.search_drugs(e_search.text().strip(), limit=500)
+            bcs = {}
+            ids = [d["id"] for d in rows]
+            for start in range(0, len(ids), 900):
+                chunk = ids[start:start + 900]
+                for r in self.db.conn.execute(
+                        "SELECT drug_id, barcode FROM barcodes WHERE pack_level='box'"
+                        " AND drug_id IN (%s)" % ",".join("?" * len(chunk)), chunk):
+                    bcs.setdefault(r["drug_id"], r["barcode"])
+            keep = {d["id"] for d in _selected()}
+            state["rows"] = rows
+            tree.setRowCount(len(rows))
+            keep_rows = []
+            for i, d in enumerate(rows):
+                vals = (str(d["id"]), d["trade_en"], d.get("trade_ar") or "",
+                        ui_theme.price_cell(d["sell_price"]), bcs.get(d["id"], ""))
+                for c, v in enumerate(vals):
+                    cell = QTableWidgetItem(str(v))
+                    if c in (0, 3, 4):
+                        cell.setTextAlignment(Qt.AlignCenter)
+                    if c == 4:
+                        _f = cell.font()
+                        _f.setPointSizeF(8.5)
+                        cell.setFont(_f)
+                    tree.setItem(i, c, cell)
+                if d["id"] in keep:
+                    keep_rows.append(i)
+            # إعادة تحديد اللي كان مختار قبل البحث (الأصناف بتفضل مختارة)
+            sm = tree.selectionModel()
+            _F = QItemSelectionModel.SelectionFlag
+            for pos, i in enumerate(keep_rows):
+                flags = _F.ClearAndSelect if pos == 0 else _F.Select
+                sm.select(tree.model().index(i, 0), flags | _F.Rows)
+            if keep_rows and hasattr(tree, "updateSelectedRows"):
+                tree.updateSelectedRows()   # عشان التظليل يبان بعد إعادة التحديد
+            _update_count()
+
+        def _need_selection():
+            rows = _selected()
+            if not rows:
+                messagebox.showinfo("تنبيه", "اختر صنفاً واحداً على الأقل", parent=win)
+                return None
+            return rows
+
+        def _items(rows):
+            """(items, عدد الباركودات الداخلية اللي اتولدت)"""
+            gen = 0
+            items = []
+            for d in rows:
+                code = self.db.drug_barcode(d["id"])
+                if not code and chk_gen.isChecked():
+                    try:
+                        code = self.db.ensure_drug_barcode(d["id"])
+                        gen += 1
+                    except Exception:
+                        code = ""
+                items.append((d["trade_en"], d.get("trade_ar") or "",
+                              d.get("sell_price") or 0, code))
+            return items, gen
+
+        def _build(rows):
+            items, gen = _items(rows)
+            preset = cb_preset.currentData() or "a4_3x8"
+            copies = int(cb_copies.currentData() or 1)
+            doc_html, res = report_tools.labels_doc(
+                items, preset, pharmacy, phone,
+                show_price=chk_price.isChecked(),
+                show_name_ar=chk_ar.isChecked(), copies=copies,
+                render_label=report_tools.label_png)
+            return items, gen, doc_html, res
+
+        def _log(items, gen):
+            try:
+                self.db.audit(self.username, "print_shelf_labels",
+                              "%d labels from %d items, %d internal barcodes generated"
+                              % (len(items), len(items), gen))
+            except Exception:
+                pass
+
+        def do_print():
+            rows = _need_selection()
+            if not rows:
+                return
+            items, gen, doc_html, res = _build(rows)
+            ok, msg = report_tools.print_html(win, "ملصقات الرفوف", doc_html, resources=res)
+            if ok:
+                _log(items, gen)
+                self.show_banner("🏷️ طُبعت %d ملصق (%d صنف)%s" % (
+                    len(items), len(rows),
+                    (" — %d باركود داخلي اتولد" % gen) if gen else ""), "success")
+            else:
+                messagebox.showinfo("الطباعة", msg, parent=win)
+
+        def do_thermal():
+            rows = _need_selection()
+            if not rows:
+                return
+            items, gen = _items(rows)
+            lines = report_tools.labels_thermal(
+                items, pharmacy=pharmacy, show_price=chk_price.isChecked())
+            ok, msg, path = self._print_lines(lines, "shelf_labels_80mm.txt")
+            _log(items, gen)
+            messagebox.showinfo("الطباعة",
+                                msg if ok else "حُفظ في:\n%s\n%s" % (path, msg), parent=win)
+
+        def do_preview():
+            rows = _need_selection()
+            if not rows:
+                return
+            items, gen, doc_html, res = _build(rows)
+            prev = QDialog(win)
+            prev.setWindowTitle("معاينة ورقة الملصقات — %d ملصق" % len(items))
+            prev.setLayoutDirection(Qt.RightToLeft)
+            prev.setStyleSheet(ui_theme.window_qss())
+            pl = QVBoxLayout(prev)
+            pl.setContentsMargins(10, 10, 10, 10)
+            pl.setSpacing(8)
+            pl.addWidget(CaptionLabel(
+                "%d ملصق من %d صنف — اطبع بمقاس 100%% (من غير Fit to page) عشان "
+                "كل ملصق يقع في خانته." % (len(items), len(rows))))
+            tb = QTextBrowser()
+            tb.setOpenLinks(False)
+            doc = QTextDocument()
+            doc.setDocumentMargin(4)
+            for _name, _png in res.items():
+                if not _png:
+                    continue
+                _img = QImage.fromData(_png)
+                if not _img.isNull():
+                    doc.addResource(QTextDocument.ImageResource, QUrl(_name), _img)
+            doc.setHtml(doc_html)
+            doc.setTextWidth(780)
+            tb.setDocument(doc)
+            pl.addWidget(tb, 1)
+            pr = QHBoxLayout()
+            pr.addStretch(1)
+            b_p = PrimaryPushButton("🖨️ طباعة")
+            b_c = PushButton("إغلاق")
+            pr.addWidget(b_p)
+            pr.addWidget(b_c)
+            pl.addLayout(pr)
+            b_c.clicked.connect(prev.accept)
+
+            def _print_from_preview():
+                ok, msg = report_tools.print_html(prev, "ملصقات الرفوف", doc_html, resources=res)
+                if ok:
+                    _log(items, gen)
+                messagebox.showinfo("الطباعة", msg, parent=prev)
+
+            b_p.clicked.connect(_print_from_preview)
+            prev.resize(940, 780)
+            prev.exec()
+
+        e_search.textChanged.connect(lambda _t: self._debounce("shelf_lbl", 160, load))
+        b_all.clicked.connect(tree.selectAll)
+        b_none.clicked.connect(tree.clearSelection)
+        tree.itemSelectionChanged.connect(lambda: QTimer.singleShot(0, _update_count))
+        cb_preset.currentIndexChanged.connect(lambda _i: _update_count())
+        cb_copies.currentIndexChanged.connect(lambda _i: _update_count())
+        b_prev.clicked.connect(do_preview)
+        b_a4.clicked.connect(do_print)
+        b_80.clicked.connect(do_thermal)
+        b_close.clicked.connect(win.accept)
+        load()
+        win.btn_preview = b_prev
+        win.btn_a4 = b_a4
+        win.btn_thermal = b_80
+        win.tree = tree
+        win.lbl_count = lbl_count
+        win.cb_copies = cb_copies
+        win.cb_preset = cb_preset
+        win.chk_gen = chk_gen
+        return win
 
     def _selected_inv_drug(self):
         idx = ui_theme.selected_row_index(self.tree_inv)
