@@ -59,6 +59,12 @@ class DeliveryTabsMixin:
         b_detail = PushButton("👁 تفاصيل الطلبية")
         b_detail.clicked.connect(self.dlv_order_detail)
         top.addWidget(b_detail)
+        b_done = PushButton("✔ تم التسليم")
+        b_done.clicked.connect(self.dlv_mark_delivered)
+        top.addWidget(b_done)
+        b_ref2 = PushButton("↩ مرتجع")
+        b_ref2.clicked.connect(self.dlv_mark_refused)
+        top.addWidget(b_ref2)
         b_ref = PushButton("🔄 تحديث")
         b_ref.clicked.connect(self.dlv_refresh)
         top.addWidget(b_ref)
@@ -91,8 +97,10 @@ class DeliveryTabsMixin:
         b_float.clicked.connect(self.dlv_set_float)
         b_act = PushButton("⏸ إيقاف / تشغيل")
         b_act.clicked.connect(self.dlv_toggle_active)
+        b_settle = PushButton("🧾 تسوية كاش السواق")
+        b_settle.clicked.connect(self.dlv_settle_driver)
         head.addStretch(1)
-        for b in (b_add, b_code, b_float, b_act):
+        for b in (b_add, b_code, b_float, b_act, b_settle):
             head.addWidget(b)
         drv.addLayout(head)
         drv.addWidget(CaptionLabel(
@@ -590,3 +598,162 @@ class DeliveryTabsMixin:
         box.setWindowTitle("تفاصيل الطلبية")
         box.setText("\n".join(lines))
         box.exec()
+
+    # ------------------------------------------------------------ التسليم والمرتجع والتسوية
+    def _dlv_current_shift_id(self):
+        try:
+            sh = self.db.open_shift_for(getattr(self, "username", "") or "")
+            if sh:
+                return sh["id"]
+        except Exception:
+            pass
+        try:
+            sh = self.db.open_branch_shift(self.db.user_branch_id(self.username))
+            if sh:
+                return sh["id"]
+        except Exception:
+            pass
+        return None
+
+    def dlv_mark_delivered(self):
+        """التسليم = فاتورة بيع حقيقية بنفس دالة الكاشير (مش حساب تاني)."""
+        o = self._dlv_selected_order()
+        if not o:
+            return
+        if o["status"] != "out":
+            self._dlv_info("الطلبية دي مش مع سواق — التسليم بيتسجل بعد الاستلام.")
+            return
+        from PySide6.QtWidgets import QMessageBox
+        if QMessageBox.question(
+                self, "تسليم الطلبية",
+                "تسجيل تسليم %s كفاتورة بيع؟\nالإجمالي %.2f ج.م" % (
+                    o["order_no"], float(o["total"] or 0)),
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            res = delivery.deliver_order(self.db, o["id"], self.username,
+                                         shift_id=self._dlv_current_shift_id())
+        except ValueError as e:
+            self._dlv_err(str(e))
+            return
+        self.dlv_refresh()
+        self._dlv_info("اتسجلت الفاتورة %s — %.2f ج.م\nالطلبية بقت «تم التسليم»."
+                       % (res["invoice_no"], res["total"]), title="تم التسليم")
+
+    def dlv_mark_refused(self):
+        """مرتجع: لو فيه فاتورة بترجع بنفس دالة المرتجع، ولو مفيش مفيش مخزون اتحرك."""
+        o = self._dlv_selected_order()
+        if not o:
+            return
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        reason, ok = QInputDialog.getText(self, "مرتجع الطلبية",
+                                          "سبب الرجوع (العميل رفض / العنوان غلط / غير متوفر):")
+        if not ok:
+            return
+        msg = ("تسجيل %s كمرتجع؟\n" % o["order_no"])
+        msg += ("الفاتورة هتترجع بالكامل والبضاعة ترجع للمخزون."
+                if o.get("sale_id") else
+                "الطلبية لسه مفيش لها فاتورة — مفيش بيع ومفيش مخزون هيتحرك.")
+        if QMessageBox.question(self, "مرتجع", msg,
+                                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            res = delivery.refuse_order(self.db, o["id"], self.username,
+                                        shift_id=self._dlv_current_shift_id(),
+                                        reason=reason or "")
+        except ValueError as e:
+            self._dlv_err(str(e))
+            return
+        self.dlv_refresh()
+        self._dlv_info("اتسجل مرتجع %s.\n%s" % (res["order_no"], res["note"]), title="مرتجع")
+
+    def dlv_settle_driver(self):
+        """تسوية كاش السواق آخر الشيفت — الفرق بيتسجل، مش بيتشطب."""
+        shift_id = self._dlv_current_shift_id()
+        drivers = delivery.list_drivers(self.db, active_only=True)
+        if not drivers:
+            self._dlv_info("مفيش سواقين شغالين — ضيف سواق الأول.")
+            return
+        if not shift_id:
+            self._dlv_err("مفيش وردية مفتوحة. افتح وردية من تاب الخزنة الأول، "
+                          "لأن التسوية بتتسجل على وردية.")
+            return
+        win = QDialog(self)
+        win.setWindowTitle("تسوية كاش السواق")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(8)
+        lay.addWidget(CaptionLabel("السواق:"))
+        cb = ComboBox()
+        for d in drivers:
+            cb.addItem(delivery.display_name(d), userData=d["id"])
+        lay.addWidget(cb)
+        lbl = CaptionLabel("")
+        lay.addWidget(lbl)
+        lay.addWidget(CaptionLabel("الكاش اللي استلمته منه (ج.م):"))
+        e_counted = LineEdit()
+        lay.addWidget(e_counted)
+        lbl_diff = CaptionLabel("")
+        lay.addWidget(lbl_diff)
+
+        def refresh():
+            did = cb.currentData()
+            d = delivery.get_driver(self.db, did)
+            due = delivery.cash_due_for_driver_shift(self.db, did, shift_id)
+            flt = float((d or {}).get("cash_float") or 0)
+            expected = due["cash"] + flt
+            lbl.setText("طلبات كاش متسلّمة: %.2f ج.م (%d طلبية)\n"
+                        "العهدة اللي معاه: %.2f ج.م\n"
+                        "المفروض يكون معاه: %.2f ج.م"
+                        % (due["cash"], due["orders"], flt, expected))
+            try:
+                counted = float(e_counted.text() or 0)
+            except ValueError:
+                counted = 0.0
+            diff = round(counted - expected, 2)
+            if abs(diff) < 0.01:
+                lbl_diff.setText("مطابق ✔")
+                lbl_diff.setStyleSheet("color:#3ddc97;")
+            else:
+                lbl_diff.setText("الفرق: %.2f ج.م %s — بيتسجل في اللوج ومش بيتشطب."
+                                 % (diff, "ناقص" if diff < 0 else "زيادة"))
+                lbl_diff.setStyleSheet("color:#ff6b6b;")
+            return expected
+
+        cb.currentIndexChanged.connect(lambda _i: refresh())
+        e_counted.textChanged.connect(lambda _t: refresh())
+
+        def save():
+            expected = refresh()
+            try:
+                counted = float(e_counted.text() or 0)
+            except ValueError:
+                self._dlv_err("اكتب المبلغ بالأرقام.")
+                return
+            from PySide6.QtWidgets import QMessageBox
+            diff = round(counted - expected, 2)
+            if abs(diff) >= 0.01 and QMessageBox.question(
+                    self, "فرق في التسوية",
+                    "الفرق %.2f ج.م.\nهيتسجل زي ما هو في سجل التسويات "
+                    "(مش بيتشطب ولا بيتظبط لوحده).\nتأكيد؟" % diff,
+                    QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+                return
+            try:
+                res = delivery.settle_driver(self.db, cb.currentData(), shift_id,
+                                             counted, self.username)
+            except ValueError as e:
+                self._dlv_err(str(e))
+                return
+            win.accept()
+            self._dlv_info("اتسجلت التسوية.\nالمفروض: %.2f — المستلم: %.2f — الفرق: %.2f"
+                           % (res["expected"], res["counted"], res["difference"]),
+                           title="تسوية السواق")
+
+        b = PrimaryPushButton("💾 حفظ التسوية")
+        b.clicked.connect(save)
+        lay.addWidget(b)
+        refresh()
+        ui_theme.fit_dialog_widget(win, 460, 380)
+        win.exec()
