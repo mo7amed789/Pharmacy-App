@@ -56,7 +56,7 @@ def _movers_text(rows, empty="—", limit=3):
         parts.append(_ltr("%s (%d)" % (name, units)))
     return "\n".join(parts) if parts else empty
 
-from database import DB, allowed_units, unit_price
+from database import DB, allowed_units, unit_label, unit_price
 import ui_dialogs as messagebox
 import ui_theme
 
@@ -679,7 +679,7 @@ class OpsTabsMixin:
             [
                 (
                     "%s %s" % (it.get("trade_en") or "", it.get("trade_ar") or ""),
-                    {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it.get("pack_level"), it.get("pack_level") or ""),
+                    (it.get("unit_label") or {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it.get("pack_level"), it.get("pack_level") or "")),
                     it.get("qty_display"), money(it.get("unit_price", 0)), money(it.get("line_total", 0)),
                 )
                 for it in items
@@ -879,7 +879,7 @@ class OpsTabsMixin:
                 trows.append((
                     ("⏳ محذوف مؤقتاً — %s %s" % (it["drug"]["trade_en"], it["drug"].get("trade_ar") or "")) if held
                     else "%s %s" % (it["drug"]["trade_en"], it["drug"].get("trade_ar") or ""),
-                    {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it["pack_level"], it["pack_level"]),
+                    unit_label(it["drug"], it["pack_level"]),
                     it["qty_display"], money(up), money(_ld), money(up * float(it["qty_display"]) - _ld),
                 ))
                 tstyles.append((p["muted"], p["row_alt"]) if held else None)
@@ -1035,11 +1035,11 @@ class OpsTabsMixin:
             orig_by_key = {(it["drug"]["id"], it["pack_level"]): it for it in orig_snapshot}
             summary = []
             for it in held_lines:
-                summary.append("🗑️ حذف: %s — %s x%s = %s" % (_nm(it), {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it["pack_level"], it["pack_level"]), it["qty_display"], money(_amt(it))))
+                summary.append("🗑️ حذف: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
             for it in active:
                 key = (it["drug"]["id"], it["pack_level"])
                 if key not in orig_by_key:
-                    summary.append("➕ إضافة: %s — %s x%s = %s" % (_nm(it), {"box": "علبة", "strip": "شريط", "pill": "حبة"}.get(it["pack_level"], it["pack_level"]), it["qty_display"], money(_amt(it))))
+                    summary.append("➕ إضافة: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
                 elif float(it["qty_display"]) != float(orig_by_key[key]["qty_display"]):
                     summary.append("🔢 تغيير كمية: %s — من x%s إلى x%s" % (_nm(it), orig_by_key[key]["qty_display"], it["qty_display"]))
             if disc != orig_disc:
