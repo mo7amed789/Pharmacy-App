@@ -1146,6 +1146,20 @@ def _record_number_floors(table, rows_values):
         pass
 
 
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u23E9-\u23FA"
+    "\uFE0F\u200D\u20E3\u21A9\u21AA]"
+)
+
+
+def strip_emoji(text):
+    """v6.57: الإيموجي ممنوع جوه خلايا الجداول — خط ويندوز بيرسمه مربعات فاضية.
+    النص والأرقام بس، والمعنى باللون (أحمر خطر / أخضر نجاح) مش برموز."""
+    s = _EMOJI_RE.sub("", str(text if text is not None else ""))
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    return s.strip()
+
+
 def set_table_rows(table: TableWidget, rows_values, row_styles=None):
     """Fast batch populate TableWidget without intermediate repaints."""
     _record_number_floors(table, rows_values)
@@ -1155,7 +1169,7 @@ def set_table_rows(table: TableWidget, rows_values, row_styles=None):
         for r_idx, vals in enumerate(rows_values):
             fg_bg = row_styles[r_idx] if row_styles and r_idx < len(row_styles) else None
             for c_idx, val in enumerate(vals):
-                cell_text = str(val if val is not None else "")
+                cell_text = strip_emoji(val)
                 item = QTableWidgetItem(cell_text)
                 item.setTextAlignment(cell_alignment(cell_text))
                 # v6.37: a cell narrower than its text is elided with "…" and the
