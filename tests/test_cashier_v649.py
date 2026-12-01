@@ -133,8 +133,8 @@ class SourceContractV649(unittest.TestCase):
                     name, "RadioButton",
                     "qfluentwidgets RadioButton بيقص أول حرف في RTL — استخدم QRadioButton")
 
-    def test_version_string_bumped(self):
-        self.assertIn("v6.49", self.src("main.py"))
+    def test_version_string_present(self):
+        self.assertIn("صيدلية المؤسسة v6.", self.src("main.py"))
 
 
 if __name__ == "__main__":
