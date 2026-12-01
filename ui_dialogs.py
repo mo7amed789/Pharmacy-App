@@ -118,6 +118,10 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
     lbl_ico.setStyleSheet(f"color: {fg}; background: transparent;")
     lbl_t = SubtitleLabel(str(title))
     lbl_t.setWordWrap(True)
+    # v6.80: العنوان على اليمين — ملزوق في الأيقونة اللي على حرف النافذة،
+    # زي نافذة البرنامج القديمة بالظبط. من غير السطر ده العنوان كان بيطفو
+    # في النص/الشمال بعيد عن الأيقونة.
+    lbl_t.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
     head.addWidget(lbl_ico)
     head.addWidget(lbl_t, 1)
     root.addLayout(head)
@@ -135,6 +139,7 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
     else:
         lbl_m = BodyLabel(msg)
         lbl_m.setWordWrap(True)
+        lbl_m.setAlignment(Qt.AlignRight)
         lbl_m.setMinimumWidth(220)
         lbl_m.setContentsMargins(18, 4, 18, 4)
         root.addWidget(lbl_m)

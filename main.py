@@ -76,6 +76,19 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
             self.titleBar.setLayoutDirection(Qt.LeftToRight)
         except Exception:
             pass
+        # v6.80: عنوان البرنامج (في شريط العنوان) على اليمين جنب أزرار النافذة،
+        # زي باقي العناوين. الأزرار نفسها تفضل LTR على اليمين.
+        try:
+            _tl = self.titleBar.hBoxLayout
+            # شيل الفراغ اللي في النص (كان بيخلي العنوان في النص) وحط الفراغ
+            # قبل الأيقونة، فيبقى الأيقونة والعنوان على اليمين جنب الأزرار.
+            for _i in range(_tl.count() - 1, -1, -1):
+                _it = _tl.itemAt(_i)
+                if _it is not None and _it.spacerItem() is not None:
+                    _tl.removeItem(_it)
+            _tl.insertStretch(0, 1)
+        except Exception:
+            pass
 
         # Branch scope
         _b, _u = db.scope_for_user(self.username)
@@ -105,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.79 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.80 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -286,10 +299,10 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         lay = QHBoxLayout(self.topbar)
         lay.setContentsMargins(14, 8, 14, 8)
         lay.setSpacing(10)
-        # Keep topbar layout LTR: brand on left, action buttons on right.
-        # The FluentWindow is RTL so we explicitly reset to LTR here to
-        # prevent the double-reversal that would mirror the entire bar.
-        self.topbar.setLayoutDirection(Qt.LeftToRight)
+        # v6.80: الشريط العلوي RTL — اسم الصيدلية والمستخدم والوردية (العناوين)
+        # على اليمين، وأزرار الشريط على الشمال. كان LTR فالعناوين كانت على
+        # الشمال، وده عكس القاعدة: كل عناوين البرنامج على اليمين.
+        self.topbar.setLayoutDirection(Qt.RightToLeft)
 
         brand = StrongBodyLabel("صيدلية المؤسسة")
         brand.setStyleSheet(f"color: {self.pal['text']};")
