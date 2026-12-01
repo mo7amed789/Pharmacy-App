@@ -428,25 +428,42 @@ def ean13_decode_pattern(bits):
 def ean13_png_bytes(code13, scale=3, height=60, quiet=10):
     """Render an EAN-13 code as PNG bytes (pure stdlib: zlib + struct).
     Bars are drawn from ean13_pattern(); the number is NOT drawn in
-    the image — callers print it as text under the bars."""
+    the image — callers print it as text under the bars.
+
+    v6.66: العَرْض كان بيتحسب بالـscale بس الصفوف كانت بتترسم من غير
+    ما تتكرر، فالـIDAT كان أقصر من الـIHDR والملف مش صورة صالحة أصلاً
+    (Qt وباقي العارضات كانوا بيرفضوه). دلوقتي كل موديول بيتكرر scale
+    مرة أفقيًا، وارتفاع الصورة هو height بالظبط.
+    """
     import struct
     import zlib
     bits = ean13_pattern(code13)
-    w = (len(bits) + 2 * quiet) * scale
-    h = height
-    raw = b""
-    for _y in range(h):
-        row = bytearray(b"\x00")
-        for x in range(len(bits) + 2 * quiet):
-            dark = x >= quiet and x < quiet + len(bits) and bits[x - quiet] == "1"
-            row.extend(b"\x00\x00\x00" if dark else b"\xff\xff\xff")
-        raw += bytes(row)
+    try:
+        scale = max(1, int(scale or 1))
+    except (TypeError, ValueError):
+        scale = 1
+    try:
+        height = max(1, int(height or 1))
+    except (TypeError, ValueError):
+        height = 1
+    try:
+        quiet = max(0, int(quiet or 0))
+    except (TypeError, ValueError):
+        quiet = 0
+    modules = "0" * quiet + bits + "0" * quiet
+    w = len(modules) * scale
+    row = bytearray(b"\x00")          # filter type 0 (None) لكل صف
+    for ch in modules:
+        row.extend((b"\x00\x00\x00" if ch == "1" else b"\xff\xff\xff") * scale)
+    raw = bytes(row) * height
+
     def chunk(tag, data):
         c = struct.pack(">I", len(data)) + tag + data
         return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
     png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(raw))
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", w, height, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(raw, 9))
     png += chunk(b"IEND", b"")
     return png
 
