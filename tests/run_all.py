@@ -75,7 +75,9 @@ def main():
                  "test_cashier_v649.py", "test_pos_enter_v650.py",
                  "test_cart_fit_v652.py", "test_pin_v653.py",
                  "test_pos_layout_v655.py", "test_text_colour_v656.py",
-                 "test_datetime_format_v657.py", "test_toolbar_v658.py"):
+                 "test_datetime_format_v657.py", "test_toolbar_v658.py",
+                 "test_terms_v659.py", "test_empty_v660.py",
+                 "test_reports_fit_v661.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
