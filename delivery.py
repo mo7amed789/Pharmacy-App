@@ -332,3 +332,151 @@ def cash_due_for_driver(db, driver_id, shift_id=None, day=None):
         args.append(day)
     r = db.conn.execute(q, args).fetchone()
     return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0)}
+
+
+# ------------------------------------------------------------ لصق الواتساب
+import re as _re
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+_ADDRESS_WORDS = ("شارع", "عمارة", "عماره", "الدور", "دور", "شقة", "شقه",
+                  "بجوار", "جوار", "أمام", "امام", "خلف", "ميدان",
+                  "الحي", "منطقة", "منطقه", "برج", "فيلا", "الزقاق", "زقاق",
+                  "المحطة", "محطة", "كوبري", "الكوبري", "تقاطع")
+
+_QTY_WORDS = ("عدد", "كرتونة", "كرتونه", "علبة", "علبه", "شريط", "×", "x")
+
+
+def _norm_ar(text):
+    """توحيد بسيط: أرقام عربية → إنجليزية، وتشكيل وألف/ياء مختلفة."""
+    t = (text or "").translate(_AR_DIGITS)
+    t = t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    t = t.replace("ى", "ي").replace("ة", "ه")
+    t = _re.sub(r"[\u064B-\u0652]", "", t)      # تشكيل
+    return t
+
+
+def _tokens(line):
+    return [w for w in _re.split(r"[\s,،.:;/\-\(\)\[\]]+", line) if len(w) >= 3]
+
+
+def find_phone(text):
+    t = _norm_ar(text)
+    m = _re.search(r"(?:\+?20)?0?1[0125]\d{8}", t.replace(" ", "").replace("-", ""))
+    if m:
+        num = m.group(0)
+        if num.startswith("+20"):
+            num = "0" + num[3:]
+        elif num.startswith("20") and len(num) == 12:
+            num = "0" + num[2:]
+        elif not num.startswith("0"):
+            num = "0" + num
+        return num
+    m = _re.search(r"\b\d{8,11}\b", t)
+    return m.group(0) if m else ""
+
+
+def find_address(text):
+    """آخر سطر فيه كلمة عنوان. مش تخمين: لو مفيش، بيرجع فاضي."""
+    best = ""
+    for line in (text or "").splitlines():
+        low = _norm_ar(line)
+        if any(w in low for w in _ADDRESS_WORDS):
+            best = line.strip()
+    # شيل كلمة «العنوان:» من الأول لو موجودة — العنوان نفسه بس
+    best = _re.sub(r"^\s*(?:ال)?عنوان\s*[:\-]\s*", "", best)
+    return best
+
+
+def _qty_of(line):
+    t = _norm_ar(line)
+    m = _re.match(r"\s*(\d{1,3})\s*[×xX*]?\s+", t)
+    if m:
+        return max(1, int(m.group(1)))
+    m = _re.search(r"[×xX*]\s*(\d{1,3})", t)
+    if m:
+        return max(1, int(m.group(1)))
+    m = _re.search(r"(?:عدد|كرتونه|كرتونة|علبه|علبة)\s*(\d{1,3})", t)
+    if m:
+        return max(1, int(m.group(1)))
+    return 1
+
+
+def _NORM_COL(col):
+    """تعبير SQL بيوحّد الألف/الياء/التاء المربوطة جوه العمود نفسه."""
+    out = col
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ة", "ه")):
+        out = "REPLACE(%s,'%s','%s')" % (out, a, b)
+    return out
+
+
+def _match_drug(db, line, limit=4):
+    """بيدور على الدوا بالاسم التجاري أو العلمي. بيرجع أحسن اقتراحات مش قرار."""
+    toks = _tokens(_norm_ar(line))
+    if not toks:
+        return []
+    seen = {}
+    for tok in toks[:4]:
+        pat = "%" + tok + "%"
+        # بنوحّد الحروف جوه SQL كمان، عشان «أوجمنتين» في المخزن تتطابق
+        # مع «اوجمنتين» اللي بتتكتب في رسالة الواتساب.
+        rows = db.conn.execute(
+            "SELECT id, trade_ar, trade_en, scientific, sell_price FROM drugs"
+            " WHERE (" + _NORM_COL("trade_ar") + " LIKE ?"
+            "    OR " + _NORM_COL("trade_en") + " LIKE ?"
+            "    OR " + _NORM_COL("scientific") + " LIKE ?)"
+            "   AND COALESCE(active,1)=1 LIMIT 12",
+            (pat, pat, pat)).fetchall()
+        for r in rows:
+            name = (r["trade_ar"] or r["trade_en"] or "")
+            score = 0
+            if _norm_ar(name).strip() == _norm_ar(line).strip():
+                score += 5
+            if tok in _norm_ar(name):
+                score += 2
+            score += 1.0 / (1 + len(name))
+            key = r["id"]
+            if key not in seen or seen[key]["score"] < score:
+                seen[key] = {
+                    "drug_id": r["id"], "name": name,
+                    "price": float(r["sell_price"] or 0), "score": score,
+                }
+    out = sorted(seen.values(), key=lambda d: -d["score"])[:limit]
+    return out
+
+
+def parse_whatsapp(text, db):
+    """بيقرا رسالة واتساب ويطلع اقتراحات — مش بيضيف حاجة لوحده.
+
+    بيرجع dict فيه: phone, address, items (كل واحد فيه السطر الأصلي والاقتراحات
+    والكمية)، unmatched (سطور مفيهاش اقتراح)، و raw.
+    الصيدلي هو اللي بيأكد كل سطر قبل ما يدخل الطلبية.
+    """
+    text = text or ""
+    items, unmatched = [], []
+    skip_words = _ADDRESS_WORDS + ("الطلب", "طلبية", "طلبيه", "الاسم", "اسم",
+                                   "تليفون", "موبايل", "شكرا", "شكراً", "لو سمحت")
+    for raw_line in text.splitlines():
+        line = raw_line.strip(" -•\t")
+        if not line or len(line) < 3:
+            continue
+        low = _norm_ar(line)
+        if _re.search(r"(?:\+?20)?0?1[0125]\d{8}", low.replace(" ", "").replace("-", "")):
+            continue
+        if any(w in low for w in _ADDRESS_WORDS):
+            continue
+        if any(low.startswith(w) for w in ("الاسم", "اسم", "تليفون", "موبايل")):
+            continue
+        cands = _match_drug(db, line)
+        qty = _qty_of(line)
+        if cands:
+            items.append({"raw": raw_line.strip(), "qty": qty, "suggestions": cands})
+        else:
+            unmatched.append(raw_line.strip())
+    return {
+        "phone": find_phone(text),
+        "address": find_address(text),
+        "items": items,
+        "unmatched": unmatched,
+        "raw": text,
+    }
