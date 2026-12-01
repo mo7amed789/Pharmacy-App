@@ -548,6 +548,124 @@ class DeliveryTabsMixin:
         b_save = PrimaryPushButton("💾 حفظ الطلبية")
         b_save.clicked.connect(save)
         lay.addWidget(b_save)
+
+        # v6.86: اقتراحات أثناء الكتابة — قايمة تحت الخانة، جوّه النافذة،
+        # ومبتغطيش زرار الحفظ. باركود بالظبط = صنف واحد من غير قايمة.
+        from PySide6.QtCore import QEvent, QObject, QTimer
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        pop = QListWidget(win)
+        pop.setLayoutDirection(Qt.RightToLeft)
+        pop.setFocusPolicy(Qt.NoFocus)
+        pop.setStyleSheet(ui_theme.window_qss())
+        pop.hide()
+        state = {"hits": []}
+        debounce = QTimer(win)
+        debounce.setSingleShot(True)
+        debounce.setInterval(120)
+
+        def place_pop(count):
+            if not count:
+                pop.hide()
+                return
+            row_h = 30
+            box_top = e_search.mapTo(win, e_search.rect().topLeft()).y()
+            box_bottom = e_search.mapTo(win, e_search.rect().bottomLeft()).y() + 2
+            left = e_search.mapTo(win, e_search.rect().topLeft()).x()
+            width = e_search.width()
+            try:
+                limit_bottom = b_save.mapTo(win, b_save.rect().topLeft()).y() - 6
+            except Exception:
+                limit_bottom = win.height() - 10
+            room_down = limit_bottom - box_bottom
+            want = min(count, 6) * row_h + 6
+            if room_down >= 3 * row_h:
+                height, y = min(want, room_down), box_bottom
+            else:
+                # مفيش مكان تحت — القايمة تطلع فوق الخانة نفسها (مش فوقها بالغلط)
+                height = min(want, max(3 * row_h, box_top - 4))
+                y = max(2, box_top - height - 2)
+            pop.setGeometry(left, y, width, height)
+            pop.show()
+            pop.raise_()
+
+        def refresh_pop():
+            term = e_search.text().strip()
+            if not term:
+                state["hits"] = []
+                pop.clear()
+                pop.hide()
+                return
+            hits = delivery.search_suggestions(self.db, term, limit=8)
+            if len(hits) == 1 and hits[0].get("barcode"):
+                # باركود بالظبط — بينضاف على طول، مفيش قايمة
+                state["hits"] = []
+                pop.clear()
+                pop.hide()
+                return
+            state["hits"] = hits
+            pop.clear()
+            for h in hits:
+                it = QListWidgetItem("%s   —   %.2f ج.م   —   المتاح: %d"
+                                     % (h["name"], h["price"], h["stock"]))
+                pop.addItem(it)
+            place_pop(len(hits))
+            if hits:
+                pop.setCurrentRow(0)
+
+        def pick():
+            hits = state["hits"]
+            i = pop.currentRow()
+            if not hits or i < 0 or i >= len(hits):
+                return
+            h = hits[i]
+            add_item(h["drug_id"], h["name"], h["price"],
+                     safe_float(e_qty.text()) or 1)
+            lbl_hint.setText("اتضاف: %s (%.2f)" % (h["name"], h["price"]))
+            e_search.clear()
+            pop.hide()
+
+        def on_enter():
+            if pop.isVisible() and state["hits"]:
+                pick()
+            else:
+                do_add()
+
+        class _Keys(QObject):
+            def eventFilter(self, obj, ev):
+                t = ev.type()
+                if t == QEvent.FocusOut:
+                    try:
+                        pop.hide()
+                    except Exception:
+                        pass
+                    return False
+                if t != QEvent.KeyPress or not pop.isVisible():
+                    return False
+                k = ev.key()
+                if k == Qt.Key_Down:
+                    pop.setCurrentRow(min(pop.currentRow() + 1, pop.count() - 1))
+                    return True
+                if k == Qt.Key_Up:
+                    pop.setCurrentRow(max(pop.currentRow() - 1, 0))
+                    return True
+                if k in (Qt.Key_Return, Qt.Key_Enter):
+                    pick()
+                    return True
+                if k == Qt.Key_Escape:
+                    pop.hide()
+                    return True
+                return False
+
+        keys = _Keys(win)
+        e_search.installEventFilter(keys)
+        debounce.timeout.connect(refresh_pop)
+        e_search.textChanged.connect(lambda _t: debounce.start())
+        try:
+            e_search.returnPressed.disconnect()
+        except Exception:
+            pass
+        e_search.returnPressed.connect(on_enter)
+        pop.itemClicked.connect(lambda _it: pick())
         redraw()
         ui_theme.fit_dialog_widget(win, 820, 640)
         win.exec()
