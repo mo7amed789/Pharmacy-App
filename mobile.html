@@ -434,6 +434,7 @@ let cart=[],payment='cash',clientRef='',view='inv';
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
 
 function showMsg(t,k){const m=$('msg');m.textContent=t;m.className='msg '+(k||'err');scrollTo(0,0)}
+function errText(d,fallback){const t=(d&&d.error)||fallback||'تعذر إكمال العملية — جرّب تاني.';return (d&&d.code)?(t+' (كود: '+d.code+')'):t}
 function hideMsg(){$('msg').className='msg';$('msg').textContent=''}
 function showToast(t){const e=$('toast');e.textContent=t;e.classList.remove('hidden');clearTimeout(showToast.t);showToast.t=setTimeout(()=>e.classList.add('hidden'),3000)}
 function api(p,o){o=o||{};o.headers=Object.assign({},o.headers||{},employeeToken?{'Authorization':'Bearer '+employeeToken}:{'X-Mobile-PIN':PIN});return fetch(p,o)}
@@ -444,7 +445,7 @@ async function employeeLogin(){
   try{
     const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('employeeName').value.trim(),password:$('employeePassword').value})});
     const d=await r.json();$('employeePassword').value='';
-    if(!r.ok){showMsg(d.error||'تعذر الدخول');return}
+    if(!r.ok){showMsg(errText(d,'تعذر الدخول'));return}
     employeeToken=d.token;employeeName=d.full_name||d.username;
     sessionStorage.setItem('pe_employee_token',employeeToken);sessionStorage.setItem('pe_employee_name',employeeName);
     PIN='';sessionStorage.removeItem('pe_pin');localStorage.removeItem('pe_pin');
@@ -825,7 +826,7 @@ async function saveInvoice(){
   try{
     const r=await api('/api/invoices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     chk(r);const d=await r.json();
-    if(!r.ok){showMsg(d.error||'تعذّر حفظ الفاتورة.');return}
+    if(!r.ok){showMsg(errText(d,'تعذّر حفظ الفاتورة.'));return}
     searchCache.clear();cart=[];clientRef='';renderCart();$('noteInput').value='';$('paidInput').value='';
     ['invView','bar'].forEach(i=>$(i).classList.add('hidden'));$('tabs').classList.add('hidden');
     $('successScreen').classList.remove('hidden');
