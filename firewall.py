@@ -67,6 +67,7 @@ Every function returns (ok, arabic_message) or a dict and never
 raises to the UI. On non-Windows (e.g. this Linux test VM) every
 function returns a clear "Windows only" result instead of crashing.
 """
+import ipaddress
 import os
 import platform
 import re
@@ -330,6 +331,66 @@ def rule_exists_all():
     return False, ("جدار الحماية ناقص: %s — اضغط «إصلاح الاتصال»." % labels)
 
 
+# ---------------------------------------------------------------- v6.82
+# المشكلة: القواعد كانت مفتوحة على profile=public بـ remoteip=localsubnet.
+# معنى localsubnet على شبكة كافيه أو شبكة البيت إن كل اللي على نفس الشبكة
+# يوصل لصفحة الدخول ولـ /api/delivery/pickup — مش الهوت سبوت بس.
+# الحل: قواعد الشبكة العامة (اللي الهوت سبوت شغال عليها) بتتحدد بشبكة
+# الهوت سبوت نفسها، والقواعد الخاصة تفضل localsubnet.
+HOTSPOT_FALLBACK = "192.168.137.0/24"   # شبكة ICS الافتراضية في ويندوز
+
+
+def _as_cidr(ip_with_prefix):
+    """'192.168.137.1/24' -> '192.168.137.0/24'. None لو مش صالح."""
+    try:
+        return str(ipaddress.ip_network(str(ip_with_prefix).strip(), strict=False))
+    except Exception:
+        return None
+
+
+def hotspot_subnets():
+    """شبكات الهوت سبوت على الجهاز ده (CIDR). بتتكتشف مش مكتوبة بثابت.
+
+    بيقرا عنوان الـIPv4 للأدابتر بتاع الهوت سبوت (Windows Mobile Hotspot /
+    ICS / Wi-Fi Direct) من PowerShell. لو مفيش، بيرجع شبكة ICS الافتراضية
+    (192.168.137.0/24) كخطة بديلة، وده بيتكتب في اللوج.
+    """
+    if not is_windows():
+        return [HOTSPOT_FALLBACK]
+    found = []
+    try:
+        ps = (shutil.which("powershell")
+              or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        script = (
+            "Get-NetIPAddress -AddressFamily IPv4 | "
+            "Where-Object { $_.InterfaceAlias -like 'Local Area Connection*' -or "
+            "$_.InterfaceAlias -like '*Wi-Fi Direct*' -or "
+            "$_.InterfaceAlias -like '*Hotspot*' } | "
+            "ForEach-Object { $_.IPAddress + '/' + $_.PrefixLength }")
+        proc = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script],
+                              capture_output=True, timeout=15, text=True,
+                              encoding="utf-8", errors="replace",
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            cidr = _as_cidr(line) if re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", line) else None
+            if cidr and cidr not in found:
+                found.append(cidr)
+    except Exception as e:
+        log("hotspot detect failed: %s" % e)
+    if not found:
+        log("hotspot detect: no adapter found, using %s" % HOTSPOT_FALLBACK)
+        found = [HOTSPOT_FALLBACK]
+    return found
+
+
+def remote_ip_for_profile(profile):
+    """remoteip= لنوع الشبكة: الخاصة = localsubnet، العامة = شبكة الهوت سبوت."""
+    if profile == "private":
+        return "localsubnet"
+    return ",".join(hotspot_subnets())
+
+
 def _add_single_rule(name, port, profile):
     """Add ONE single-profile rule. Returns (ok, output_text).
 
@@ -345,7 +406,8 @@ def _add_single_rule(name, port, profile):
         "advfirewall", "firewall", "add", "rule",
         "name=%s" % name,
         "dir=in", "action=allow", "protocol=TCP",
-        "localport=%d" % port, "profile=%s" % profile, "remoteip=localsubnet",
+        "localport=%d" % port, "profile=%s" % profile,
+        "remoteip=%s" % remote_ip_for_profile(profile),
     ])
     text = (out + " " + err).strip()
     low = text.lower()
@@ -360,26 +422,192 @@ def _denied(text):
                                   "elevation", "0x80070005", "requires elevation"))
 
 
+def _local_subnets():
+    """شبكات الجهاز نفسه (كل IPv4 محلي بـ/24) — ويندوز أو غيره."""
+    import socket
+    nets = []
+    try:
+        names = {socket.gethostname()}
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127."):
+                try:
+                    nets.append(str(ipaddress.ip_network(ip + "/24", strict=False)))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        if ip and not ip.startswith("127."):
+            n = str(ipaddress.ip_network(ip + "/24", strict=False))
+            if n not in nets:
+                nets.append(n)
+    except Exception:
+        pass
+    return nets
+
+
+def allowed_subnets():
+    """الشبكات اللي مسموح لها توصل للتطبيق: الهوت سبوت + شبكات الجهاز."""
+    out = []
+    for cidr in list(hotspot_subnets()) + _local_subnets():
+        if cidr and cidr not in out:
+            out.append(cidr)
+    return out
+
+
+def is_allowed_ip(ip, subnets=None):
+    """True لو الـIP جوه أي شبكة مسموحة. IP مش صالح = False."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except Exception:
+        return False
+    if addr.is_loopback:
+        return True
+    for cidr in (subnets or allowed_subnets()):
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+REFUSED_TABLE = "firewall_refused_log"
+
+
+def _ensure_refused_table(db):
+    db.conn.execute(
+        "CREATE TABLE IF NOT EXISTS %s ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " ip TEXT DEFAULT '', path TEXT DEFAULT '', created_at TEXT DEFAULT '')"
+        % REFUSED_TABLE)
+    db.conn.commit()
+
+
+def record_refusal(db, ip, path=""):
+    """v6.82: اتصال اترفض من شبكة مش مسموحة — بيتسجل عشان يبان."""
+    try:
+        _ensure_refused_table(db)
+        db.conn.execute(
+            "INSERT INTO %s (ip, path, created_at) VALUES (?,?,?)" % REFUSED_TABLE,
+            (str(ip or "")[:64], str(path or "")[:120],
+             datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        db.conn.commit()
+        log("refused connection from %s to %s" % (ip, path))
+        return True
+    except Exception as e:
+        log("record_refusal failed: %s" % e)
+        return False
+
+
+def recent_refusals(db, limit=5):
+    """آخر الاتصالات المرفوضة: [{ip, path, created_at}] — الأحدث الأول."""
+    try:
+        _ensure_refused_table(db)
+        rows = db.conn.execute(
+            "SELECT ip, path, created_at FROM %s ORDER BY id DESC LIMIT ?" % REFUSED_TABLE,
+            (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def refusal_summary(db, limit=3):
+    """سطر جاهز للعرض على شاشة السواقين، أو '' لو مفيش اتصالات مرفوضة."""
+    rows = recent_refusals(db, limit)
+    if not rows:
+        return ""
+    seen = []
+    for r in rows:
+        if r.get("ip") and r["ip"] not in seen:
+            seen.append(r["ip"])
+    return ("⚠️ محاولة اتصال مرفوضة من %s — الشبكة دي مش من الشبكات المسموحة "
+            "(المسموح: %s)" % ("، ".join(seen), "، ".join(allowed_subnets())))
+
+
+def status_lines(db):
+    """v6.82: سطور جاهزة للعرض في التشخيص — الشبكات المسموحة + آخر رفض.
+
+    المستخدم طلب إن الشبكة المسموحة تبان في الإعدادات، وإن اتصال مرفوض
+    يبان بدل ما يفضل صامت.
+    """
+    out = []
+    try:
+        nets = allowed_subnets()
+        out.append("\U0001F310 الشبكات المسموحة للدريفر: %s"
+                   % ("\u060c ".join(nets) if nets else "\u2014"))
+    except Exception:
+        pass
+    try:
+        ref = refusal_summary(db)
+        if ref:
+            out.append(ref)
+    except Exception:
+        pass
+    return out
+
+
+def _rule_plan():
+    """[(profile, name, port)] — كل قاعدة معروفة ونوع الشبكة اللي تخصه."""
+    plan = []
+    for port in PORTS:
+        for profile in PROFILES:
+            names = [PORT_RULES[port][profile]]
+            names += LEGACY_NAMES.get(port, {}).get(profile, [])
+            for name in names:
+                plan.append((profile, name, port))
+    return plan
+
+
 def restrict_existing_rules():
-    """Narrow only known application rules. Called by the explicit repair action."""
+    """Narrow only known application rules. Called by the explicit repair action
+    and by the startup self-repair.
+
+    v6.82: القاعدة الخاصة بتتحدد بـ localsubnet، والقاعدة العامة بتتحدد
+    بشبكة الهوت سبوت (مش localsubnet) — عشان شبكة كافيه أو شبكة البيت
+    ما تبقاش مفتوحة على صفحة الدخول و/api/delivery/pickup.
+    """
     if not is_windows():
         return False, "Windows only"
-    for port in PORTS:
-        names = set(PORT_RULES[port].values())
-        for profile in PROFILES:
-            names.update(LEGACY_NAMES.get(port, {}).get(profile, []))
-        for name in sorted(names):
-            found, _profiles = _rule_info(name, port)
-            if found is None:
-                return False, "Could not inspect existing firewall rules."
-            if not found:
-                continue
-            ok, _out, _err = _run_netsh([
-                "advfirewall", "firewall", "set", "rule", "name=%s" % name,
-                "new", "remoteip=localsubnet"])
-            if not ok:
-                return False, "Could not restrict existing firewall rule; run repair as administrator."
+    for profile, name, port in _rule_plan():
+        found, _profiles = _rule_info(name, port)
+        if found is None:
+            return False, "Could not inspect existing firewall rules."
+        if not found:
+            continue
+        ok, _out, _err = _run_netsh([
+            "advfirewall", "firewall", "set", "rule", "name=%s" % name,
+            "new", "remoteip=%s" % remote_ip_for_profile(profile)])
+        if not ok:
+            return False, ("Could not restrict existing firewall rule; "
+                           "run repair as administrator.")
     return True, "Known app rules restricted to the local subnet."
+
+
+def self_repair_on_startup():
+    """v6.82: تصليح القواعد من نفسه مع تشغيل البرنامج.
+
+    بينادي نفس تقييد القواعد المعروفة (خاصة = localsubnet، عامة = شبكة
+    الهوت سبوت) عشان قاعدة قديمة مفتوحة على الكل تتصلّح لوحدها. محتاج
+    صلاحيات مسؤول؛ من غيرها بيرجع False ويكتبها في اللوج ومش بيكسر
+    التشغيل. Never raises.
+    """
+    try:
+        if not is_windows():
+            return False, "Windows only"
+        ok, msg = restrict_existing_rules()
+        log("startup self-repair: ok=%s %s" % (ok, msg))
+        return ok, msg
+    except Exception as e:
+        log("startup self-repair failed: %s" % e)
+        return False, str(e)
 
 
 def add_rule():
@@ -428,9 +656,10 @@ def add_rule():
                    "من PowerShell كمسؤول:\n"
                    "netsh advfirewall firewall add rule "
                    "name=\"Pharmacy Mobile %d Public\" dir=in action=allow "
-                   "protocol=TCP localport=%d profile=public remoteip=localsubnet"
+                   "protocol=TCP localport=%d profile=public remoteip=%s"
                    % (labels, last_err or "خطأ غير معروف من netsh.",
-                      missing[0][0], missing[0][0]))
+                      missing[0][0], missing[0][0],
+                      remote_ip_for_profile("public")))
 
 
 def firewall_status():
