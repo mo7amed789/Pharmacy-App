@@ -502,6 +502,8 @@ class CoreTabsMixin:
             (150, 60, ui_theme.price_column_width(), ui_theme.price_column_width(),
              70, 65, ui_theme.price_column_width(), 95),
             stretch_cols=(0,),
+            # v6.52: بالترتيب ده: عربي، خصم السطر، المخزون، الوحدة
+            drop_cols=(7, 6, 4, 5),
             min_height=96,
         )
         right.addWidget(self.tree_cart, 1)
