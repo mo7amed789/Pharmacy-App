@@ -278,16 +278,34 @@ def set_status(db, order_id, status, user=""):
 
 
 def mark_prepared(db, order_id, user):
-    """مين حضّر الطلبية — لازم يوزر مسجل دخول، مفيش تحضير من غير اسم."""
+    """مين حضّر الطلبية — لازم يوزر مسجل دخول، مفيش تحضير من غير اسم.
+
+    v6.74: التحضير مرة واحدة بس. الدوسة التانية متأذيش ومبتغيرش اسم
+    أول واحد حضّر ولا وقته، والتحضير بعد ما السواق يستلم مرفوض —
+    عشان الطلبية مترجعش لـ«جاهزة» بعد ما خرجت من الصيدلية.
+    """
     user = (user or "").strip()
     if not user:
         raise ValueError("لازم تسجيل دخول عشان اسم اللي حضّر يتسجل")
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o.get("prepared_by"):
+        return {"already": True, "prepared_by": o["prepared_by"],
+                "prepared_at": o.get("prepared_at") or ""}
+    if o["status"] not in ("new", "preparing"):
+        raise ValueError("الطلبية دي حالتها «%s» — مش في مرحلة التحضير خلاص"
+                         % AR_STATUS.get(o["status"], o["status"]))
     db.conn.execute(
-        "UPDATE delivery_orders SET prepared_by=?, prepared_at=?, status='ready' WHERE id=?",
+        "UPDATE delivery_orders SET prepared_by=?, prepared_at=?, status='ready'"
+        " WHERE id=? AND (prepared_by IS NULL OR prepared_by='')",
         (user, _now(), order_id))
     db.conn.commit()
     if hasattr(db, "audit"):
         db.audit(user, "delivery_order_prepared", str(order_id))
+    o = get_order(db, order_id)
+    return {"already": False, "prepared_by": o.get("prepared_by") or "",
+            "prepared_at": o.get("prepared_at") or ""}
 
 
 def mark_picked(db, order_id, driver_id, ip=""):
@@ -566,17 +584,49 @@ def refuse_order(db, order_id, user, shift_id=None, reason=""):
 
 
 # ------------------------------------------------------------ تسوية السواق
-def cash_due_for_driver_shift(db, driver_id, shift_id):
-    """اللي المفروض يكون مع السواق في الوردية دي.
+def _settlement_row(db, driver_id, shift_id):
+    return db.conn.execute(
+        "SELECT * FROM delivery_cash WHERE driver_id=? AND shift_id=?"
+        " ORDER BY id DESC LIMIT 1", (driver_id, shift_id)).fetchone()
 
-    بنحسب على وردية التسليم (deliver_shift_id) لو متسجلة، وإلا وردية
-    الطلبية نفسها — والفلوس بتيجي من الفواتير اللي اتعملت فعلاً.
+
+def cash_due_for_driver_shift(db, driver_id, shift_id):
+    """اللي المفروض يكون مع السواق دلوقتي.
+
+    v6.74: بتجمع كل الطلبات المتسلّمة كاش اللي لسه **متسوّتش** للسواق ده،
+    مش بس طلبات الوردية الحالية. السبب: طلبية اتسلمت في وردية اتقفلت
+    كانت بتضيع من التسوية والفلوس تفضل معلقة. اللي اتسوى خلاص مش
+    بيتحسب تاني (settled_cash_id)، وصف التسوية نفسه لو موجود بيتعاد
+    حساب المفروض عليه من غير ما يتكرر.
     """
-    q = ("SELECT COALESCE(SUM(total),0) AS s, COUNT(*) AS n FROM delivery_orders"
+    row = _settlement_row(db, driver_id, shift_id)
+    row_id = int(row["id"]) if row else -1
+    q = ("SELECT COALESCE(SUM(total),0) AS s, COUNT(*) AS n,"
+         " COALESCE(SUM(CASE WHEN COALESCE(deliver_shift_id, shift_id)<>?"
+         "               THEN total ELSE 0 END),0) AS carried_cash,"
+         " COALESCE(SUM(CASE WHEN COALESCE(deliver_shift_id, shift_id)<>?"
+         "               THEN 1 ELSE 0 END),0) AS carried_orders"
+         " FROM delivery_orders"
          " WHERE driver_id=? AND status='delivered' AND payment_mode='cod'"
-         "   AND COALESCE(deliver_shift_id, shift_id)=?")
-    r = db.conn.execute(q, (driver_id, shift_id)).fetchone()
-    return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0)}
+         "   AND (settled_cash_id IS NULL OR settled_cash_id=?)")
+    r = db.conn.execute(q, (shift_id, shift_id, driver_id, row_id)).fetchone()
+    return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0),
+            "carried_cash": float(r["carried_cash"] or 0),
+            "carried_orders": int(r["carried_orders"] or 0),
+            "settlement_id": int(row["id"]) if row else None}
+
+
+def unsettled_orders(db, driver_id=None):
+    """الطلبات المتسلّمة كاش اللي لسه متسوّتش — للعرض وللمراجعة."""
+    q = ("SELECT id, order_no, date, driver_id, total, deliver_shift_id, delivered_at"
+         " FROM delivery_orders WHERE status='delivered' AND payment_mode='cod'"
+         "   AND settled_cash_id IS NULL")
+    args = []
+    if driver_id is not None:
+        q += " AND driver_id=?"
+        args.append(driver_id)
+    q += " ORDER BY id"
+    return [dict(r) for r in db.conn.execute(q, args).fetchall()]
 
 
 def settle_driver(db, driver_id, shift_id, counted_cash, user, note=""):
@@ -584,6 +634,10 @@ def settle_driver(db, driver_id, shift_id, counted_cash, user, note=""):
 
     الفرق بيتسجل — مش بيتشطب ولا بيتظبط لوحده. لو مش صفر، بيتسجل
     بردو في audit_log عشان يبان في المراجعة.
+
+    v6.74: تسوية واحدة لكل سواق في الوردية. لو اتحفظت تاني بتتعدّل
+    نفس الصف (مش صف جديد) عشان «المفروض» ميتحسبش مرتين. والطلبات
+    اللي اتسوت بتتعلم بـ settled_cash_id، فمش بترجع في تسوية تانية.
     """
     d = get_driver(db, driver_id)
     if not d:
@@ -600,21 +654,43 @@ def settle_driver(db, driver_id, shift_id, counted_cash, user, note=""):
     if counted < 0:
         raise ValueError("المبلغ المستلم مينفعش يكون سالب")
     diff = round(counted - expected, 2)
-    cur = db.conn.execute(
-        """INSERT INTO delivery_cash
-           (driver_id, shift_id, collected_cash, float_returned, counted_cash,
-            difference, counted_by, counted_at, note)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
-        (driver_id, shift_id, due["cash"], float_amt, counted, diff,
-         user or "", _now(), note or ""))
+    existing = due.get("settlement_id")
+    if existing:
+        db.conn.execute(
+            """UPDATE delivery_cash SET collected_cash=?, float_returned=?,
+                      counted_cash=?, difference=?, counted_by=?, counted_at=?,
+                      note=?
+               WHERE id=?""",
+            (due["cash"], float_amt, counted, diff, user or "", _now(),
+             note or "", int(existing)))
+        cash_id = int(existing)
+    else:
+        cur = db.conn.execute(
+            """INSERT INTO delivery_cash
+               (driver_id, shift_id, collected_cash, float_returned, counted_cash,
+                difference, counted_by, counted_at, note)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (driver_id, shift_id, due["cash"], float_amt, counted, diff,
+             user or "", _now(), note or ""))
+        cash_id = cur.lastrowid
+    db.conn.commit()
+    # تعليم الطلبات اللي اتسوت في التسوية دي (اللي كانت مفتوحة + اللي عليها بالفعل)
+    db.conn.execute(
+        "UPDATE delivery_orders SET settled_cash_id=?, settled_at=?"
+        " WHERE driver_id=? AND status='delivered' AND payment_mode='cod'"
+        "   AND (settled_cash_id IS NULL OR settled_cash_id=?)",
+        (cash_id, _now(), driver_id, cash_id))
     db.conn.commit()
     if hasattr(db, "audit"):
-        db.audit(user or "", "delivery_settle",
+        db.audit(user or "", "delivery_settle_updated" if existing else "delivery_settle",
                  "%s shift=%s due=%.2f counted=%.2f diff=%.2f"
                  % (display_name(d), shift_id, expected, counted, diff))
-    return {"id": cur.lastrowid, "due": due["cash"], "orders": due["orders"],
+    return {"id": cash_id, "due": due["cash"], "orders": due["orders"],
+            "carried_cash": due.get("carried_cash", 0.0),
+            "carried_orders": due.get("carried_orders", 0),
             "float": float_amt, "expected": round(expected, 2),
-            "counted": round(counted, 2), "difference": diff}
+            "counted": round(counted, 2), "difference": diff,
+            "updated": bool(existing)}
 
 
 def settlements_for_shift(db, shift_id):
