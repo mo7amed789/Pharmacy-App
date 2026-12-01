@@ -373,7 +373,11 @@ def read_manifest(zf, sha=""):
         return ("nokey", manifest,
                 "التحديث فيه توقيع بس البرنامج لسه مفيهوش المفتاح العام — "
                 "اتثبت من غير تحقّق توقيع.")
-    import update_signing
+    try:
+        import update_signing
+    except Exception:
+        return ("nokey", manifest,
+                "البرنامج مش لاقي ملف التحقّق من التوقيع — اتثبت من غير تحقّق توقيع.")
     try:
         ok = update_signing.verify(bytes.fromhex(key), _manifest_payload(manifest),
                                    bytes.fromhex(sig))
