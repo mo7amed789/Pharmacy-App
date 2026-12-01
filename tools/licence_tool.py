@@ -51,8 +51,12 @@ def cmd_keygen():
     with open(PUB, "w", encoding="utf-8") as f:
         f.write(key + "\n")
     print("اتعمل مفتاح الترخيص.")
-    print("المفتاح العام — حطّه في licensing.LICENCE_PUBKEY_HEX:")
+    print("المفتاح العام:")
     print("  " + key)
+    print()
+    print("حطه في ملف %s جنب قاعدة بيانات الصيدلية" % licensing.PUBLIC_KEY_NAME)
+    print("(نفس فولدر pharmacy.db) — مش محتاج تعدّل كود ولا تبني البرنامج تاني.")
+    print("أو سيبه في الكود في licensing.LICENCE_PUBKEY_HEX لو بتبني نسخة للصيدلية.")
     print()
     print("licence_private.key خليه على جهازك بس، وخزّنه في مكانين.")
     return 0

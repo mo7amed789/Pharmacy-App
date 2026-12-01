@@ -31,6 +31,7 @@ import update_signing
 PREFIX = "PHL1"
 # المفتاح العام بيتحط هنا (أو في الملف اللي جانبه) بواسطة tools/licence_tool.py keygen
 LICENCE_PUBKEY_HEX = ""
+PUBLIC_KEY_NAME = "licence_public.txt"
 LICENCE_ENTROPY = b"PharmacyApp/licence/v1"
 TRIAL_DAYS = 30
 GRACE_DAYS = 3
@@ -113,11 +114,40 @@ def parse(text):
     return payload, sig
 
 
-def verify(text, pubkey_hex=None):
+def public_key_file(base=None):
+    """مكان ملف المفتاح العام — جنب قاعدة البيانات، مش جوه الكود."""
+    return os.path.join(base_for(None, base), PUBLIC_KEY_NAME)
+
+
+def load_public_key(base=None):
+    """المفتاح العام: من licence_public.txt جنب البرنامج، وإلا اللي في الكود.
+
+    v6.96: قبل كده كان لازم حد يعدّل الكود ويحط المفتاح في
+    LICENCE_PUBKEY_HEX. دلوقتي ملف واحد جنب البرنامج بيكفي — من غير
+    أي تعديل في الكود ولا إعادة بناء.
+    """
+    try:
+        with open(public_key_file(base), "r", encoding="utf-8") as f:
+            txt = f.read().strip()
+    except Exception:
+        return LICENCE_PUBKEY_HEX
+    txt = txt.replace("\n", "").replace(" ", "")
+    try:
+        if len(txt) >= 64 and len(txt) % 2 == 0:
+            bytes.fromhex(txt)
+            return txt
+    except Exception:
+        pass
+    return LICENCE_PUBKEY_HEX
+
+
+def verify(text, pubkey_hex=None, base=None):
     """payload لو التوقيع صح — وإلا ValueError. مفيش اتصال بأي حاجة."""
     payload, sig = parse(text)
-    key = (pubkey_hex if pubkey_hex is not None else LICENCE_PUBKEY_HEX) or ""
-    key = str(key).strip()
+    if pubkey_hex is not None:
+        key = str(pubkey_hex).strip()
+    else:
+        key = load_public_key(base) or ""
     if not key:
         raise ValueError("البرنامج لسه مفيهوش مفتاح الترخيص العام")
     try:
@@ -242,7 +272,7 @@ def status(db=None, now=None, text=None, base=None, pubkey_hex=None):
     payload = None
     if raw:
         try:
-            payload = verify(raw, pubkey_hex)
+            payload = verify(raw, pubkey_hex, base=base_for(db, base))
         except ValueError as e:
             out["state"] = "invalid"
             out["message"] = str(e)
@@ -310,8 +340,8 @@ def apply_key(db, text, base=None, pubkey_hex=None, allow_plain_fallback=False):
     بيرجع payload. بيرفع ValueError بجملة عربية لو المفتاح مش مقبول.
     مفيش أي حجب هنا — الحفظ بس.
     """
-    payload = verify(text, pubkey_hex)
     base = base_for(db, base)
+    payload = verify(text, pubkey_hex, base=base)
     save_key(base, text, allow_plain_fallback=allow_plain_fallback)
     _set(db, SET_PHARMACY, payload.get("pharmacy", ""))
     _set(db, SET_END, payload.get("end", ""))
