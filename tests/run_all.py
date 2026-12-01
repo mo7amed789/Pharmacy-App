@@ -7,6 +7,11 @@ Runs, in order:
   1. tests/test_business.py  — stdlib unittest (FEFO, unit conversion,
      shift/drawer, credit limits, partial payments, PIN header-only,
      PWA routes, cert resolution).
+  1b. tests/test_master_data_v641.py — v6.41 master data (item places,
+     dosage master) and invoice money (percent / extra discount, wallet).
+  1c. tests/test_estock_ui_b1.py — v6.41 the same features inside the real
+     window (off-screen): place column + filter, POS sale with percent +
+     extra + wallet, receipt lines, underpaid cash still refused.
   2. tests/test_v57.py       — legacy check-style suite from the v5.7
      business-logic review (kept as-is, paths adapted to the app root).
   3. tests/test_v58.py       — legacy check-style suite from the v5.8
@@ -54,6 +59,15 @@ def main():
         "test_business.py (unittest)",
         [sys.executable, "-m", "unittest", "discover",
          "-s", "tests", "-p", "test_business.py", "-v"])))
+    # v6.41: master data (places, dosages) and the invoice money fields
+    results.append(("test_master_data_v641.py (unittest)", run(
+        "test_master_data_v641.py (unittest)",
+        [sys.executable, "-m", "unittest", "discover",
+         "-s", "tests", "-p", "test_master_data_v641.py", "-v"])))
+    results.append(("test_estock_ui_b1.py (unittest)", run(
+        "test_estock_ui_b1.py (unittest)",
+        [sys.executable, "-m", "unittest", "discover",
+         "-s", "tests", "-p", "test_estock_ui_b1.py", "-v"])))
     for name in ("test_v57.py", "test_v58.py", "test_server_v57.py",
                  "test_v68_harmony.py", "test_lazy_tabs.py",
                  "test_low_stock_full.py", "test_theme_apply.py",
