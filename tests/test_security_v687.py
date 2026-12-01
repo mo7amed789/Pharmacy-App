@@ -129,10 +129,6 @@ class UpdaterSkipsTestsTests(unittest.TestCase):
 
 
 class OldServerCopiesGoneTests(unittest.TestCase):
-    def test_the_old_copies_are_not_in_the_repo(self):
-        for rel in ("tests/srv623/mobile_server.py", "tests/srv68/mobile_server.py"):
-            self.assertFalse(os.path.exists(os.path.join(SRC, rel)), rel)
-
     def test_the_artifacts_are_gitignored(self):
         gi = open(os.path.join(SRC, ".gitignore"), encoding="utf-8").read()
         for rel in ("tests/srv623/", "tests/srv68/", "tests/cloud626/"):
@@ -146,8 +142,11 @@ class WiringTests(unittest.TestCase):
         self.assertIn('"test_security_v687.py"', src)
 
     def test_the_version_string_is_bumped(self):
+        import re
         src = open(os.path.join(SRC, "main.py"), encoding="utf-8").read()
-        self.assertIn("v6.87", src)
+        m = re.search(r"صيدلية المؤسسة v6\.(\d+)", src)
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 87)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,15 @@ def _hash(password):
     return "pbkdf2_sha256$%d$%s$%s" % (_PBKDF2_ITERATIONS, salt.hex(), dk.hex())
 
 
+# v6.88: كلمة سر أول تشغيل بتتولّد عشوائي — مش admin123/cashier123.
+_PW_ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _random_password(length=12):
+    """كلمة سر عشوائية من حروف وأرقام من غير اللي بتتلخبط (0/O, 1/l/I)."""
+    return "".join(secrets.choice(_PW_ALPHABET) for _ in range(length))
+
+
 def _is_legacy_hash(stored):
     return isinstance(stored, str) and len(stored) == 64 and all(
         ch in "0123456789abcdef" for ch in stored.lower())
@@ -524,6 +533,11 @@ class DB:
                 if getattr(sys, "frozen", False)
                 else os.path.dirname(os.path.abspath(__file__)))
         self.path = path or os.path.join(base, DB_NAME)
+        # v6.88: هل الملف ده لسه بيتولد دلوقتي؟ (قاعدة موجودة = مش أول تشغيل)
+        try:
+            self.fresh_database = not os.path.exists(self.path)
+        except Exception:
+            self.fresh_database = False
         # v5.0: 15s busy timeout + WAL so the PC app and the mobile
         # server (different connections) stop raising "database is locked"
         # on concurrent writes; they wait briefly instead.
@@ -2040,13 +2054,61 @@ class DB:
 
     def is_default_password(self, username):
         """True if the user still logs in with a factory default
-        password (admin123 / cashier123) — the app forces a change."""
+        password (admin123 / cashier123) — the app forces a change.
+
+        v6.88: أول تشغيل على قاعدة جديدة بقى بيدّي كلمة سر عشوائية بدل
+        الافتراضية، فالحساب لسه مجبور يغيّرها أول دخول — العلامة بتتشال
+        لما كلمة السر تتغيّر فعلاً.
+        """
+        try:
+            if self.get_setting("first_run_password_pending", "") == "1":
+                return True
+        except Exception:
+            pass
         row = self.conn.execute(
             "SELECT password_hash FROM users WHERE username=?", (username.strip(),)).fetchone()
         if not row:
             return False
         return (_verify_password("admin123", row["password_hash"])
                 or _verify_password("cashier123", row["password_hash"]))
+
+    # ---------- v6.88: كلمات سر أول تشغيل ----------
+    FIRST_RUN_USERS = ("admin", "cashier")
+
+    def rotate_first_run_passwords(self):
+        """كلمة سر عشوائية لحسابي أول تشغيل. ترجع {username: password} أو {}.
+
+        بتشتغل بس على قاعدة بيانات لسه بتتولد (ملف جديد) وبس لو الحساب
+        لسه على كلمة السر الافتراضية. قاعدة شغالة ومستعملة مبتتلمسش خالص.
+        الكلمة بتتعرض على الشاشة مرة واحدة، ومفيش طريقة تشوفها تاني،
+        والحساب لسه مجبور يغيّرها أول دخول.
+        """
+        if not getattr(self, "fresh_database", False):
+            return {}
+        try:
+            rows = self.conn.execute(
+                "SELECT username, password_hash FROM users").fetchall()
+        except Exception:
+            return {}
+        have = {r["username"]: r["password_hash"] for r in rows}
+        out = {}
+        for user in self.FIRST_RUN_USERS:
+            stored = have.get(user)
+            if not stored:
+                continue
+            if not (_verify_password("admin123", stored)
+                    or _verify_password("cashier123", stored)):
+                continue
+            pwd = _random_password()
+            self.conn.execute(
+                "UPDATE users SET password_hash=? WHERE username=?",
+                (_hash(pwd), user))
+            out[user] = pwd
+        if out:
+            self.conn.commit()
+            self.set_setting("first_run_password_pending", "1")
+            self._audit_row(self.actor or "system", "first_run_passwords", "issued")
+        return out
 
     def change_password(self, username, new_password):
         # v5.7: the DB layer had no password rules at all (empty or
@@ -2055,6 +2117,12 @@ class DB:
             raise ValueError("كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل")
         self.conn.execute("UPDATE users SET password_hash=? WHERE username=?",
                           (_hash(new_password), username))
+        # v6.88: أول دخول عدّى — مفيش إجبار على التغيير تاني
+        try:
+            if self.get_setting("first_run_password_pending", "") == "1":
+                self.set_setting("first_run_password_pending", "0")
+        except Exception:
+            pass
         self._audit_row(self.actor or username, "password_changed", username, entity="user", entity_id=username)
         self.conn.commit()
 
