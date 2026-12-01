@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.84 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.85 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(

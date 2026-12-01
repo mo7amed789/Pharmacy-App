@@ -17,6 +17,7 @@
   نصف محدثة: النسخ يتم ملفاً ملفاً، ولو فشل ملف تُسترجع النسخ الاحتياطية.
 """
 
+import hashlib
 import io
 import math
 import json
@@ -42,6 +43,15 @@ K_SNOOZE_SHA = "update_snooze_sha"
 K_SNOOZE_UNTIL = "update_snooze_until"
 CHECK_INTERVAL_MS = 60 * 60 * 1000
 SNOOZE_SECONDS = 24 * 60 * 60
+
+# v6.83: أمان التحديث — سقف للحجم، ورفض أي مسار خارج المجلد، وتحقّق توقيع.
+MAX_UPDATE_BYTES = 80 * 1024 * 1024
+MANIFEST_NAME = "update_manifest.json"
+K_SIGN_STATE = "update_sign_state"
+K_SIGN_NOTE = "update_sign_note"
+# المفتاح العام (Ed25519، 32 بايت hex). فاضي = لسه مفيش مفتاح مدمج،
+# وبالتالي أي توقيع بيتقال عليه «مش قادر أتحقق» بدل ما يعدّي على طول.
+UPDATE_PUBKEY_HEX = ""
 
 
 def _valid_sha(text):
@@ -185,7 +195,7 @@ def _http_json(url, timeout=20):
 
 
 def _http_bytes(url, timeout=HTTP_READ_TIMEOUT, deadline=HTTP_DEADLINE,
-                on_progress=None, cancel=None):
+                on_progress=None, cancel=None, max_bytes=None):
     """ينزّل ملفاً كاملاً مع مهلة إجمالية وتقدّم وإمكانية إلغاء.
 
     v6.46: قراءة واحدة كانت تنتظر 120 ثانية بلا أي تقدّم ولا إلغاء، فبدا
@@ -200,6 +210,11 @@ def _http_bytes(url, timeout=HTTP_READ_TIMEOUT, deadline=HTTP_DEADLINE,
                 total = int(resp.headers.get("Content-Length") or 0)
             except (TypeError, ValueError):
                 total = 0
+            # v6.83: سقف الحجم من الهيدر قبل ما ننزّل أي بايت
+            if max_bytes and total and total > max_bytes:
+                raise UpdateError(
+                    "حجم التحديث أكبر من المسموح (%d ميجا) — أُلغي الأمر"
+                    % (max_bytes // (1024 * 1024)))
             chunks = []
             got = 0
             while True:
@@ -217,6 +232,11 @@ def _http_bytes(url, timeout=HTTP_READ_TIMEOUT, deadline=HTTP_DEADLINE,
                     break
                 chunks.append(chunk)
                 got += len(chunk)
+                # v6.83: السقف بيتطبّق على اللي وصل فعلاً كمان، مش على الهيدر بس
+                if max_bytes and got > max_bytes:
+                    raise UpdateError(
+                        "حجم التحديث أكبر من المسموح (%d ميجا) — أُلغي الأمر"
+                        % (max_bytes // (1024 * 1024)))
                 if on_progress is not None:
                     try:
                         on_progress(got, total)
@@ -289,6 +309,110 @@ def check_for_update(db):
     return {"status": "update_available", "latest": latest, "applied": applied}
 
 
+def _unsafe_zip_reason(name):
+    """سبب رفض اسم ملف جوه الـzip، أو '' لو آمن."""
+    raw = str(name or "")
+    if not raw:
+        return "اسم فاضي"
+    norm = raw.replace("\\", "/")
+    if raw.startswith(("/", "\\")) or (len(norm) > 1 and norm[1] == ":"):
+        return "مسار مطلق"
+    if any(part == ".." for part in norm.split("/")):
+        return "مسار خارج المجلد"
+    return ""
+
+
+def _zip_entry_is_link(info):
+    mode = (info.external_attr >> 16) & 0o170000
+    return mode == 0o120000
+
+
+def _check_zip_safety(zf):
+    """v6.83: مفيش ملف يطلع بره مجلد التثبيت، ومفيش روابط رمزية."""
+    for info in zf.infolist():
+        why = _unsafe_zip_reason(info.filename)
+        if why:
+            raise UpdateError("التحديث فيه ملف غير آمن (%s: %s) — أُلغي الأمر"
+                              % (why, info.filename))
+        if _zip_entry_is_link(info):
+            raise UpdateError("التحديث فيه رابط رمزي (%s) — أُلغي الأمر"
+                              % info.filename)
+
+
+def _manifest_payload(manifest):
+    """الجزء الموقّع من المانيفست — نفس الشكل وقت التوقيع ووقت التحقّق."""
+    data = {"sha": str(manifest.get("sha") or ""),
+            "files": {str(k): str(v) for k, v in (manifest.get("files") or {}).items()}}
+    return json.dumps(data, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode("utf-8")
+
+
+def read_manifest(zf, sha=""):
+    """(الحالة, المانيفست, ملاحظة) — signed / unsigned / absent / nokey.
+
+    التوقيع الغلط أو المانيفست التالف بيفشّل التحديث. التوقيع الغايب أو
+    المفتاح الغايب مبيرفضوش التحديث — بيتسجّلوا كتحذير يبان للمستخدم.
+    """
+    names = [n for n in zf.namelist()
+             if not n.endswith("/") and n.replace("\\", "/").split("/")[-1] == MANIFEST_NAME]
+    if not names:
+        return ("absent", None,
+                "التحديث ده مش موقّع (مفيش مانيفست) — اتثبت من غير تحقّق توقيع.")
+    try:
+        manifest = json.loads(zf.read(names[0]).decode("utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("مش كائن JSON")
+    except Exception as e:
+        raise UpdateError("مانيفست التحديث تالف (%s) — أُلغي الأمر" % e)
+    sig = str(manifest.get("signature") or "").strip()
+    if not sig:
+        return ("unsigned", manifest,
+                "التحديث ده مش موقّع — اتثبت من غير تحقّق توقيع.")
+    key = str(UPDATE_PUBKEY_HEX or "").strip()
+    if not key:
+        return ("nokey", manifest,
+                "التحديث فيه توقيع بس البرنامج لسه مفيهوش المفتاح العام — "
+                "اتثبت من غير تحقّق توقيع.")
+    try:
+        import update_signing
+    except Exception:
+        return ("nokey", manifest,
+                "البرنامج مش لاقي ملف التحقّق من التوقيع — اتثبت من غير تحقّق توقيع.")
+    try:
+        ok = update_signing.verify(bytes.fromhex(key), _manifest_payload(manifest),
+                                   bytes.fromhex(sig))
+    except Exception:
+        ok = False
+    if not ok:
+        raise UpdateError("توقيع التحديث غلط — أُلغي الأمر. "
+                          "(الملف ممكن يكون اتغيّر، أو المفتاح مش بتاعه)")
+    if sha and str(manifest.get("sha") or "") and str(manifest["sha"]) != str(sha):
+        raise UpdateError("المانيفست بيتكلم عن إصدار تاني (%s) — أُلغي الأمر"
+                          % manifest["sha"])
+    return "signed", manifest, ""
+
+
+def _verify_manifest_files(manifest, root, files):
+    """كل ملف مذكور في مانيفست موقّع لازم يطابق الـhash بتاعه."""
+    want = {str(k): str(v).lower() for k, v in (manifest.get("files") or {}).items()}
+    if not want:
+        return 0
+    checked = 0
+    for full, rel in files:
+        expected = want.get(rel)
+        if not expected:
+            continue
+        try:
+            with open(full, "rb") as fh:
+                got = hashlib.sha256(fh.read()).hexdigest()
+        except OSError as e:
+            raise UpdateError("تعذر قراءة %s للتحقّق (%s) — أُلغي الأمر" % (rel, e))
+        if got != expected:
+            raise UpdateError("ملف %s مش مطابق للمانيفست الموقّع — أُلغي الأمر" % rel)
+        checked += 1
+    return checked
+
+
 def _preserved(rel):
     """هل المسار النسبي (بفواصل /) محمي من الاستبدال؟"""
     parts = rel.replace("\\", "/").split("/")
@@ -334,15 +458,17 @@ def apply_update(db, base_dir, sha, progress=None, cancel=None, deadline=HTTP_DE
         raise UpdateError("أُلغي التحديث — لم يتغيّر أي ملف")
 
     blob = _http_bytes(ZIP_URL_TEMPLATE % (REPO_OWNER, REPO_NAME, sha),
-                       deadline=deadline, cancel=cancel,
+                       deadline=deadline, cancel=cancel, max_bytes=MAX_UPDATE_BYTES,
                        on_progress=lambda got, total: report("download", got, total))
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
     except zipfile.BadZipFile:
         raise UpdateError("الملف المنزّل تالف — حاول مرة أخرى")
+    _check_zip_safety(zf)
     names = [n for n in zf.namelist() if not n.endswith("/")]
     if not any(n.endswith("/main.py") for n in names):
         raise UpdateError("التحديث المنزّل لا يشبه مجلد البرنامج — أُلغي الأمر")
+    sign_state, manifest, sign_note = read_manifest(zf, sha)
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     rollback_dir = os.path.join(base_dir, "backups", "code_update_" + stamp)
@@ -364,6 +490,11 @@ def apply_update(db, base_dir, sha, progress=None, cancel=None, deadline=HTTP_DE
                 if _preserved(rel):
                     continue
                 files.append((full, rel))
+
+        # v6.83: لو فيه مانيفست موقّع، كل ملف لازم يطابق الـhash بتاعه
+        checked = 0
+        if manifest:
+            checked = _verify_manifest_files(manifest, root, files)
 
         # نسخة رجوع لكل ملف موجود سيُستبدل، ثم الاستبدال ملفاً ملفاً
         for full, rel in files:
@@ -397,6 +528,8 @@ def apply_update(db, base_dir, sha, progress=None, cancel=None, deadline=HTTP_DE
     _set(db, K_APPLIED_SHA, sha)
     _set(db, K_APPLIED_AT, _now_str())
     _set(db, K_LAST_ERROR, "")
+    _set(db, K_SIGN_STATE, sign_state)
+    _set(db, K_SIGN_NOTE, sign_note)
     db.audit("", "app_update", "applied %s (%d files)" % (sha[:8], len(files)))
     _sys(db, "info", "update_applied", "applied %s (%d files)" % (sha[:8], len(files)))
     return updated, (rollback_dir if replaced else None)

@@ -18,11 +18,20 @@ sqlite3 backup API، فبيشتغل على 3.9 وفوق، ومحتاج مكتب�
 import ctypes
 import os
 import sqlite3
+import struct
 import sys
 import tempfile
 from datetime import datetime, timedelta
 
 MAGIC = b"PHARMACY-SECURE-BACKUP-1\n"
+# v6.83: نسخة جديدة من الهيدر بتسجّل معاملات scrypt جواه، عشان أي نسخة
+# قديمة (n=2**14) تفضل تتفتح عادي بعد ما نرفع التكلفة للأحدث.
+MAGIC_V2 = b"PHARMACY-SECURE-BACKUP-2\n"
+SCRYPT_N = 2 ** 15
+SCRYPT_N_LEGACY = 2 ** 14
+MIN_PASSWORD = 12
+# v6.83: مفتاح إضافي لـDPAPI — الحماية تبقى مربوطة بالبرنامج نفسه كمان.
+DPAPI_ENTROPY = b"PharmacyApp/secure-backup/v1"
 PREFIX = "pharmacy-secure-"
 SUFFIX = ".bak"
 KEY_NAME = "backup.key"
@@ -56,11 +65,11 @@ def crypto_error():
             "شغّل: py -m pip install -r requirements-backup.txt")
 
 
-def _derive(password, salt):
+def _derive(password, salt, n=None):
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-    if len(str(password or "")) < 8:
-        raise ValueError("كلمة سر النسخة الاحتياطية لازم 8 حروف على الأقل")
-    return Scrypt(salt=salt, length=32, n=2 ** 14, r=8, p=1).derive(
+    if len(str(password or "")) < MIN_PASSWORD:
+        raise ValueError("كلمة سر النسخة الاحتياطية لازم %d حرف على الأقل" % MIN_PASSWORD)
+    return Scrypt(salt=salt, length=32, n=int(n or SCRYPT_N), r=8, p=1).derive(
         str(password).encode("utf-8"))
 
 
@@ -82,8 +91,11 @@ class _Blob(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_void_p)]
 
 
-def _dpapi(data, protect=True):
-    """Windows DPAPI: يشفّر/يفك باستخدام حساب المستخدم. يرفع استثناء لو فشل."""
+def _dpapi(data, protect=True, entropy=None):
+    """Windows DPAPI: يشفّر/يفك باستخدام حساب المستخدم. يرفع استثناء لو فشل.
+
+    v6.83: entropy اختياري — بيخلط سر خاص بالبرنامج في الحماية، فملف المفتاح
+    ميتفكش من برنامج تاني حتى لو نفس المستخدم."""
     if sys.platform != "win32":
         raise RuntimeError("DPAPI على ويندوز فقط")
     crypt32 = ctypes.windll.crypt32
@@ -91,8 +103,12 @@ def _dpapi(data, protect=True):
     blob_in = _Blob(len(data), ctypes.cast(buf, ctypes.c_void_p))
     blob_out = _Blob()
     fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    ok = fn(ctypes.byref(blob_in), None, None, None, None,
-            0x1 if protect else 0, ctypes.byref(blob_out))
+    ent = None
+    if entropy:
+        ent_buf = ctypes.create_string_buffer(entropy, len(entropy))
+        ent = _Blob(len(entropy), ctypes.cast(ent_buf, ctypes.c_void_p))
+    ok = fn(ctypes.byref(blob_in), None, ctypes.byref(ent) if ent else None,
+            None, None, 0x1 if protect else 0, ctypes.byref(blob_out))
     if not ok:
         raise RuntimeError("فشل DPAPI (%s)" % ctypes.get_last_error())
     try:
@@ -101,20 +117,30 @@ def _dpapi(data, protect=True):
         ctypes.windll.kernel32.LocalFree(blob_out.pbData)
 
 
-def save_passphrase(base, password):
-    """يحفظ كلمة السر مرة واحدة. (طريقة الحفظ, تحذير) — التحذير نص أو ''."""
+def save_passphrase(base, password, allow_plain_fallback=False):
+    """يحفظ كلمة السر مرة واحدة. (طريقة الحفظ, تحذير) — التحذير نص أو ''.
+
+    v6.83: مش بنكتب كلمة السر كنص عادي على القرص. لو حماية ويندوز (DPAPI)
+    فشلت، بنرفض الحفظ برسالة عربية واضحة بدل ما نخزّنها مكشوفة. الاستثناء
+    الوحيد هو الاختبارات على غير ويندوز، ولازم تطلبه صريح.
+    """
     password = str(password or "")
-    if len(password) < 8:
-        raise ValueError("كلمة سر النسخة الاحتياطية لازم 8 حروف على الأقل")
+    if len(password) < MIN_PASSWORD:
+        raise ValueError("كلمة سر النسخة الاحتياطية لازم %d حرف على الأقل" % MIN_PASSWORD)
     path = key_path(base)
     raw = password.encode("utf-8")
     warn = ""
     try:
-        payload = b"DPAPI1\n" + _dpapi(raw, True)
-    except Exception:
+        payload = b"DPAPI2\n" + _dpapi(raw, True, DPAPI_ENTROPY)
+    except Exception as e:
+        if not allow_plain_fallback:
+            raise ValueError(
+                "مش هنحفظ كلمة السر كنص عادي على الجهاز — حماية ويندوز (DPAPI) "
+                "فشلت (%s). جرّب تشغيل البرنامج كمسؤول، ولو الفشل استمر مش "
+                "هينفع نحفظ كلمة السر، وبالتالي مش هتتعمل نسخة مشفّرة." % e)
         payload = b"PLAIN1\n" + raw
         warn = ("كلمة السر محفوظة في ملف على الجهاز (مش مشفّرة) — "
-                "على ويندوز بتتحفظ بحماية النظام، وهنا لأ.")
+                "ده مسموح في الاختبارات على غير ويندوز بس.")
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -133,7 +159,7 @@ def save_passphrase(base, password):
         os.chmod(path, 0o600)
     except Exception:
         pass
-    return ("dpapi" if payload.startswith(b"DPAPI1") else "file"), warn
+    return ("dpapi" if payload.startswith((b"DPAPI2", b"DPAPI1")) else "file"), warn
 
 
 def load_passphrase(base):
@@ -145,7 +171,10 @@ def load_passphrase(base):
     except Exception:
         return ""
     try:
+        if payload.startswith(b"DPAPI2\n"):
+            return _dpapi(payload[7:], False, DPAPI_ENTROPY).decode("utf-8")
         if payload.startswith(b"DPAPI1\n"):
+            # مفتاح قديم (قبل v6.83) — من غير الـentropy
             return _dpapi(payload[7:], False).decode("utf-8")
         if payload.startswith(b"PLAIN1\n"):
             return payload[7:].decode("utf-8")
@@ -192,8 +221,9 @@ def encrypt_file(src_path, out_path, password):
     with open(src_path, "rb") as f:
         raw = f.read()
     salt, nonce = os.urandom(16), os.urandom(12)
-    header = MAGIC + salt + nonce
-    sealed = AESGCM(_derive(password, salt)).encrypt(nonce, raw, header)
+    # v6.83: معاملات scrypt مكتوبة في الهيدر — النسخ القديمة تفضل مقروءة
+    header = MAGIC_V2 + struct.pack(">I", SCRYPT_N) + salt + nonce
+    sealed = AESGCM(_derive(password, salt, SCRYPT_N)).encrypt(nonce, raw, header)
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -214,14 +244,34 @@ def decrypt_file(src_path, out_path, password):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     with open(src_path, "rb") as f:
         data = f.read()
-    head_len = len(MAGIC) + 28
-    if not data.startswith(MAGIC) or len(data) < head_len + 16:
+    if data.startswith(MAGIC_V2):
+        # v6.83: الهيدر فيه معاملات scrypt
+        base = len(MAGIC_V2)
+        head_len = base + 4 + 28
+        if len(data) < head_len + 16:
+            raise ValueError("الملف ده مش نسخة مشفّرة من البرنامج")
+        try:
+            n = struct.unpack(">I", data[base:base + 4])[0]
+        except Exception:
+            n = SCRYPT_N
+        if n not in (2 ** 14, 2 ** 15, 2 ** 16):
+            raise ValueError("معاملات تشفير غير معروفة في النسخة الاحتياطية")
+        header = data[:head_len]
+        salt = data[base + 4:base + 20]
+        nonce = header[-12:]
+    elif data.startswith(MAGIC):
+        # نسخة قديمة (v6.67) — n=2**14 ومافيش معاملات في الهيدر
+        head_len = len(MAGIC) + 28
+        if len(data) < head_len + 16:
+            raise ValueError("الملف ده مش نسخة مشفّرة من البرنامج")
+        n = SCRYPT_N_LEGACY
+        header = data[:head_len]
+        salt = data[len(MAGIC):len(MAGIC) + 16]
+        nonce = header[-12:]
+    else:
         raise ValueError("الملف ده مش نسخة مشفّرة من البرنامج")
-    header = data[:head_len]
-    salt = data[len(MAGIC):len(MAGIC) + 16]
-    nonce = header[-12:]
     try:
-        raw = AESGCM(_derive(password, salt)).decrypt(nonce, data[head_len:], header)
+        raw = AESGCM(_derive(password, salt, n)).decrypt(nonce, data[head_len:], header)
     except Exception:
         raise ValueError("كلمة السر غلط أو الملف تلف") from None
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
