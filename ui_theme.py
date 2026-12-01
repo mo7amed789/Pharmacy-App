@@ -843,7 +843,7 @@ class StatCard(CardWidget):
         super().mousePressEvent(event)
 
 
-def configure_table(table: TableWidget, headers, widths=None, stretch_cols=None, min_height=220):
+def configure_table(table: TableWidget, headers, widths=None, stretch_cols=None, min_height=220, drop_cols=None):
     """Configure a Fluent TableWidget consistently across the app.
 
     Column widths are treated as *preferred* widths: they shrink
@@ -875,6 +875,13 @@ def configure_table(table: TableWidget, headers, widths=None, stretch_cols=None,
     hh.setStretchLastSection(False)
     hh.setSectionResizeMode(QHeaderView.Interactive)
 
+    # v6.52: أعمدة تتشال بالترتيب لما المساحة تضيق، فالأرقام اللي الكاشير
+    # لازم يشوفها (الكمية، سعر الوحدة، الإجمالي) ماتختفيش أبداً.
+    table._fit_drop = tuple(drop_cols or ())
+    if drop_cols:
+        # v6.52: الحد الأدنى الافتراضي للعمود (98px) بيمنع تصغير الكمية/السعر
+        # فتعدّي حدود الجدول. بنسمح بعمود أضيق في الجداول اللي بتشيل أعمدة.
+        table.horizontalHeader().setMinimumSectionSize(44)
     if widths:
         table._fit_widths = tuple(int(w or 0) for w in widths)
         table._fit_stretch = tuple(stretch_cols or ())
@@ -926,6 +933,64 @@ def _fit_table_columns(table):
         # rest can live at a legible minimum (numbers keep their content floor)
         base = 150 if (stretch and c == stretch[0]) else 66
         mins.append(max(base, floor))
+
+    # v6.52: a table can name columns to drop (least important first). We drop
+    # them only while the remaining ones would not fit, and bring them back as
+    # soon as there is room again. This is what keeps الكمية / سعر الوحدة /
+    # الإجمالي on screen at 1200px instead of scrolling out of the cart card.
+    drops = tuple(c for c in (getattr(table, "_fit_drop", ()) or ()) if 0 <= c < n)
+    if drops:
+        active = [c for c in range(n) if not table.isColumnHidden(c)]
+        for c in drops:
+            if sum(mins[i] for i in active) <= target:
+                break
+            if c in active:
+                table.setColumnHidden(c, True)
+                active.remove(c)
+        for c in sorted(drops):
+            if table.isColumnHidden(c):
+                trial = sorted(active + [c])
+                if sum(mins[i] for i in trial) <= target:
+                    table.setColumnHidden(c, False)
+                    active = trial
+        active.sort()
+        want = {c: (int(widths[c]) if c < len(widths) and widths[c] else mins[c]) for c in active}
+        want = {c: max(want[c], mins[c]) for c in active}
+        # حتى الأعمدة الباقية ممكن تزيد عن المساحة: نضغط اسم الدواء الأول
+        # (لحد 120px) وبعدين نقسّم الباقي، فمفيش عمود بيطلع بره الشاشة.
+        over = sum(want.values()) - target
+        if over > 0:
+            name = stretch[0] if (stretch and stretch[0] in active) else active[0]
+            take = min(over, max(0, want[name] - 120))
+            want[name] -= take
+            over -= take
+            guard = 0
+            while over > 0 and guard < 400:
+                guard += 1
+                cands = [c for c in active if want[c] > 48]
+                if not cands:
+                    break
+                step = max(1, over // len(cands))
+                for c in cands:
+                    d = min(step, want[c] - 48, over)
+                    want[c] -= d
+                    over -= d
+                    if over <= 0:
+                        break
+        spare = target - sum(want.values())
+        if spare > 0:
+            stretch_active = [c for c in stretch if c in active] or [active[0]]
+            share = spare // len(stretch_active)
+            for c in stretch_active:
+                want[c] += share
+        table._fit_busy = True
+        try:
+            for c in active:
+                if table.columnWidth(c) != want[c]:
+                    table.setColumnWidth(c, want[c])
+        finally:
+            table._fit_busy = False
+        return
 
     # v6.45: text wraps, so the table always fits the width it has. A
     # horizontal scrollbar in a right-to-left table hides the first column,
