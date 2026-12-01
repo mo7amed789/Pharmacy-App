@@ -78,13 +78,15 @@ class TableFitTest(unittest.TestCase):
 
 
 class FieldFitTest(unittest.TestCase):
-    def test_labels_wrap_and_carry_a_tooltip(self):
+    def test_labels_wrap_and_need_no_tooltip(self):
         root = QWidget()
         lab = QLabel(LONG_AR, root)
         lab.setWordWrap(False)
         ui_theme.install_text_fit(root)
         self.assertTrue(lab.wordWrap())
-        self.assertEqual(lab.toolTip(), LONG_AR)
+        # v6.47: النص بيلف كامل، فمش محتاج tooltip. الـtooltip الفاضي هو
+        # اللي كان بيطلع مستطيل أسود فوق الكاشير.
+        self.assertEqual(lab.toolTip(), "")
 
     def test_short_labels_are_left_alone(self):
         root = QWidget()
