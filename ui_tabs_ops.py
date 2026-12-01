@@ -33,7 +33,7 @@ from qfluentwidgets import (
     TextEdit,
 )
 
-from app_helpers import ar_date, money, safe_float, safe_int, strict_float
+from app_helpers import ar_date, ar_datetime, money, safe_float, safe_int, strict_float
 
 def _ltr(text):
     """Isolate a Latin run (drug name + count) so bidi cannot reorder it.
@@ -177,7 +177,7 @@ class OpsTabsMixin:
             "الربح (بيع − تكلفة): %s | المصروفات: %s | صافي الربح: %s\n"
             "مرتجع مشتريات اليوم: %s (%d عملية)"
             % (
-                r["date"], r["count"], money(r["total"]), money(r["cash"]), money(r["card"]),
+                ar_date(r["date"]), r["count"], money(r["total"]), money(r["cash"]), money(r["card"]),
                 money(r.get("wallet", 0)), money(r["credit"]), money(r["profit"]),
                 money(r["expenses"]), money(r["net_profit"]),
                 money(r.get("purchase_returns_total", 0)), r.get("purchase_returns_count", 0),
@@ -223,7 +223,7 @@ class OpsTabsMixin:
 
         def refresh():
             op = self.db.attendance_open_for(self.username)
-            lbl.setText(("🟢 حاضر منذ %s" % op["check_in"].replace("T", " ")) if op else "⚪ لم يتم تسجيل حضور")
+            lbl.setText(("حاضر منذ %s" % ar_datetime(op["check_in"])) if op else "لم يتم تسجيل حضور")
             d1 = filt["from"].text().strip() if filt else (date.today() - timedelta(days=30)).isoformat()
             d2 = filt["to"].text().strip() if filt else today
             try:
@@ -238,7 +238,7 @@ class OpsTabsMixin:
                 [
                     (
                         r["username"], r.get("branch_name") or "—",
-                        r["check_in"].replace("T", " "), r["check_out"].replace("T", " ") or "—",
+                        ar_datetime(r["check_in"]), ar_datetime(r["check_out"]) or "—",
                         "—" if r["hours"] is None else r["hours"], r["note"],
                     )
                     for r in rows
@@ -619,11 +619,11 @@ class OpsTabsMixin:
             self._inv_rows = self.db.get_all_sales(**self._inv_filters())
             rows = []
             for s in self._inv_rows:
-                dt = (s.get("created_at") or s.get("date") or "").replace("T", " ")
-                src = "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️"
+                dt = ar_datetime(s.get("created_at") or s.get("date") or "")
+                src = "موبايل" if s.get("source") == "mobile" else "كمبيوتر"
                 pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
                        "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
-                printed = "🖨️ مطبوعة" if s.get("printed_at") else "⏳ بانتظار الطباعة"
+                printed = "مطبوعة" if s.get("printed_at") else "بانتظار الطباعة"
                 rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
             ui_theme.set_table_rows(self._inv_tree, rows)
             total = sum(s["total"] for s in self._inv_rows)
@@ -668,13 +668,13 @@ class OpsTabsMixin:
             "رقم الفاتورة: %s  |  التاريخ والوقت: %s\nالعميل: %s  |  الكاشير: %s\n"
             "المصدر: %s  |  طريقة الدفع: %s  |  المدفوع: %s  |  الحالة: %s"
             % (
-                s["invoice_no"], (s.get("created_at") or s.get("date") or "").replace("T", " "),
+                s["invoice_no"], ar_datetime(s.get("created_at") or s.get("date") or ""),
                 s.get("customer_name") or "عميل نقدي", s.get("cashier") or "",
-                "موبايل 📱" if s.get("source") == "mobile" else "كمبيوتر 🖥️",
+                "موبايل" if s.get("source") == "mobile" else "كمبيوتر",
                 {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
                  "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or ""),
                 money(s.get("paid", s["total"])),
-                "🖨️ مطبوعة %s" % s["printed_at"] if s.get("printed_at") else "⏳ بانتظار الطباعة",
+                "مطبوعة %s" % ar_datetime(s["printed_at"]) if s.get("printed_at") else "بانتظار الطباعة",
             )
         )
         lbl_i = BodyLabel(info)
@@ -698,7 +698,7 @@ class OpsTabsMixin:
 
         lay.addWidget(SubtitleLabel("الإجمالي: %s" % money(s["total"])))
         if s.get("edited_at"):
-            ed = StrongBodyLabel("✏️ عُدّلت: %s بواسطة %s" % (s["edited_at"], s.get("edited_by") or "—"))
+            ed = StrongBodyLabel("عُدّلت: %s بواسطة %s" % (ar_datetime(s["edited_at"]), s.get("edited_by") or "—"))
             ed.setStyleSheet(f"color: {self.pal['warning']};")
             lay.addWidget(ed)
 
@@ -805,7 +805,7 @@ class OpsTabsMixin:
             lw.setStyleSheet(f"color: {self.pal['warning']};")
             lay.addWidget(lw)
         if sale.get("edited_at"):
-            le = CaptionLabel("✏️ عُدّلت من قبل: %s بواسطة %s" % (sale["edited_at"], sale.get("edited_by") or "—"))
+            le = CaptionLabel("عُدّلت من قبل: %s بواسطة %s" % (ar_datetime(sale["edited_at"]), sale.get("edited_by") or "—"))
             le.setStyleSheet(f"color: {self.pal['warning']};")
             lay.addWidget(le)
 
@@ -1044,22 +1044,22 @@ class OpsTabsMixin:
             orig_by_key = {(it["drug"]["id"], it["pack_level"]): it for it in orig_snapshot}
             summary = []
             for it in held_lines:
-                summary.append("🗑️ حذف: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
+                summary.append("حذف: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
             for it in active:
                 key = (it["drug"]["id"], it["pack_level"])
                 if key not in orig_by_key:
-                    summary.append("➕ إضافة: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
+                    summary.append("إضافة: %s — %s x%s = %s" % (_nm(it), unit_label(it["drug"], it["pack_level"]), it["qty_display"], money(_amt(it))))
                 elif float(it["qty_display"]) != float(orig_by_key[key]["qty_display"]):
-                    summary.append("🔢 تغيير كمية: %s — من x%s إلى x%s" % (_nm(it), orig_by_key[key]["qty_display"], it["qty_display"]))
+                    summary.append("تغيير كمية: %s — من x%s إلى x%s" % (_nm(it), orig_by_key[key]["qty_display"], it["qty_display"]))
             if disc != orig_disc:
-                summary.append("💸 الخصم: من %s إلى %s" % (money(orig_disc), money(disc)))
+                summary.append("الخصم: من %s إلى %s" % (money(orig_disc), money(disc)))
             if paid_v is not None and abs(float(paid_v) - orig_paid) > 0.005:
-                summary.append("💵 المدفوع: من %s إلى %s" % (money(orig_paid), money(paid_v)))
+                summary.append("المدفوع: من %s إلى %s" % (money(orig_paid), money(paid_v)))
             pay_val = cmb_pay.currentText()
             if pay_val != orig_pay:
-                summary.append("💳 طريقة الدفع: من %s إلى %s" % (orig_pay, pay_val))
+                summary.append("طريقة الدفع: من %s إلى %s" % (orig_pay, pay_val))
             if cust_name != (orig_cust_name or "عميل نقدي"):
-                summary.append("👤 العميل: من %s إلى %s" % (orig_cust_name or "عميل نقدي", cust_name))
+                summary.append("العميل: من %s إلى %s" % (orig_cust_name or "عميل نقدي", cust_name))
             if not summary:
                 messagebox.showinfo("لا تغييرات", "لا توجد تغييرات لاعتمادها — الفاتورة كما هي.", parent=win)
                 return
@@ -1192,7 +1192,7 @@ class OpsTabsMixin:
         except ValueError as e:
             messagebox.showerror("خطأ", str(e), parent=self)
             return
-        inv_rows = [(s["invoice_no"], s["date"], s["cashier"], float(s["total"] or 0),
+        inv_rows = [(s["invoice_no"], ar_date(s["date"]), s["cashier"], float(s["total"] or 0),
                      self._PAY_AR.get(s.get("payment_method"), s.get("payment_method") or ""),
                      s.get("status") or "")
                     for s in sales]
@@ -1292,7 +1292,7 @@ class OpsTabsMixin:
             header = ("الصنف", "الوحدات", "الإيراد", "التكلفة", "الربح", "الهامش %")
         else:
             data, total = self.db.report_pending_invoices()
-            rows = [(r["invoice_no"], r["date"], r.get("customer_name") or "بدون عميل",
+            rows = [(r["invoice_no"], ar_date(r["date"]), r.get("customer_name") or "بدون عميل",
                      money(r["total"])) for r in data]
             totals = [("عدد الفواتير المعلقة", len(data)), ("إجمالي المعلق", money(total))]
             header = ("فاتورة", "التاريخ", "العميل", "الإجمالي")
@@ -1513,7 +1513,7 @@ class OpsTabsMixin:
         except ValueError as e:
             messagebox.showerror("خطأ", str(e), parent=self)
             return
-        rows = [(s["invoice_no"], s["date"], s["cashier"], s["total"], s["payment_method"], s["status"]) for s in sales if s["status"] == "completed"]
+        rows = [(s["invoice_no"], ar_date(s["date"]), s["cashier"], s["total"], s["payment_method"], s["status"]) for s in sales if s["status"] == "completed"]
         self._export_csv("daily_sales_%s.csv" % day, ["invoice", "date", "cashier", "total", "payment", "status"], rows)
 
     def export_best_csv(self):
