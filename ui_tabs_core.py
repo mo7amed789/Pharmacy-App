@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QVBoxLayout,
     QWidget,
+    QRadioButton,
 )
 from qfluentwidgets import (
     BodyLabel,
@@ -34,7 +35,6 @@ from qfluentwidgets import (
     LineEdit,
     PrimaryPushButton,
     PushButton,
-    RadioButton,
     SearchLineEdit,
     StrongBodyLabel,
     SubtitleLabel,
@@ -409,7 +409,7 @@ class CoreTabsMixin:
         top = QHBoxLayout(top_card)
         top.setContentsMargins(12, 10, 12, 10)
         top.setSpacing(8)
-        top.addWidget(StrongBodyLabel("🔎 باركود:"))
+        top.addWidget(StrongBodyLabel("باركود:"))
         self.e_barcode = LineEdit()
         self.e_barcode.setPlaceholderText("امسح الباركود ثم اضغط Enter")
         self.e_barcode.setMinimumWidth(150)
@@ -450,7 +450,7 @@ class CoreTabsMixin:
         left.setContentsMargins(12, 12, 12, 12)
         left.setSpacing(8)
         left.addWidget(StrongBodyLabel("نتائج البحث (اضغط مرتين للإضافة):"))
-        self.list_search = self.make_drug_search_tree(min_height=240)
+        self.list_search = self.make_drug_search_tree(min_height=150)
         self.list_search.drugActivated.connect(lambda _d: self.pos_add_selected())
         try:
             self.list_search.itemSelectionChanged.connect(self._pos_units_from_selection)
@@ -500,19 +500,19 @@ class CoreTabsMixin:
              ui_theme.price_column_width(), ui_theme.price_column_width(),
              ui_theme.price_column_width(), 70),
             stretch_cols=(0,),
-            min_height=240,
+            min_height=150,
         )
         right.addWidget(self.tree_cart, 1)
 
         cbtns = QHBoxLayout()
         cbtns.setSpacing(6)
         for text, fn, p_color in [
-            ("💸 خصم السطر", self.pos_line_discount_dialog, None),
-            ("🗑 حذف مؤقت", self.pos_remove_line, self.pal["danger"]),
-            ("↩ استرجاع", self.pos_restore_line, self.pal["success"]),
+            ("خصم السطر", self.pos_line_discount_dialog, None),
+            ("حذف", self.pos_remove_line, self.pal["danger"]),
+            ("استرجاع", self.pos_restore_line, self.pal["success"]),
             ("مسح الفاتورة", self.pos_clear_cart, self.pal["warning"]),
-            ("⏸ تعليق (Hold)", self.pos_hold, None),
-            ("↩ استدعاء", self.pos_recall, None),
+            ("تعليق", self.pos_hold, None),
+            ("استدعاء", self.pos_recall, None),
         ]:
             b = PushButton(text)
             if p_color:
@@ -544,26 +544,37 @@ class CoreTabsMixin:
         self._refresh_customer_combo()
         row1.addWidget(self.cb_customer)
 
-        row1.addWidget(StrongBodyLabel("طريقة الدفع:"))
-        self._pos_pay = "cash"
-        self._pos_pay_group = QButtonGroup(self)
-        for val, lbl_txt in (("cash", "نقدي"), ("card", "فيزا / كارت"),
-                             ("wallet", "محفظة إلكترونية"), ("credit", "آجل (عميل)")):
-            rb = RadioButton(lbl_txt)
-            if val == "cash":
-                rb.setChecked(True)
-            rb.toggled.connect(lambda checked, v=val: self._set_pos_pay(v) if checked else None)
-            self._pos_pay_group.addButton(rb)
-            row1.addWidget(rb)
-
         row1.addWidget(StrongBodyLabel("المدفوع:"))
         self.e_paid = LineEdit()
-        self.e_paid.setPlaceholderText("اتركه فارغاً للتام")
+        self.e_paid.setPlaceholderText("اتركه فارغاً")
         self.e_paid.setFixedWidth(120)
         self.e_paid.textChanged.connect(lambda _t: self.refresh_pos_totals())
         row1.addWidget(self.e_paid)
         row1.addStretch(1)
         panel.addLayout(row1)
+
+        # v6.49: طريقة الدفع على سطر لوحدها. كانت محشورة في سطر العميل
+        # فالنص كان بيتقص ("فلة إلكترونية" بدل "محفظة إلكترونية").
+        row_pay = QHBoxLayout()
+        row_pay.setSpacing(12)
+        row_pay.addWidget(StrongBodyLabel("طريقة الدفع:"))
+        self._pos_pay = "cash"
+        self._pos_pay_group = QButtonGroup(self)
+        for val, lbl_txt in (("cash", "نقدي"), ("card", "فيزا / كارت"),
+                             ("wallet", "محفظة إلكترونية"), ("credit", "آجل (عميل)")):
+            rb = QRadioButton(lbl_txt)
+            # v6.49: الراديو كان بيقص أول الكلمة ("فلة إلكترونية" بدل
+            # "محفظة إلكترونية") لأن مقاس الخط وقت البناء غير اللي بيترسم
+            # بيه بعد ما الثيم يحط الخط. بنثبّت الخط الأول وبعدين نحسب العرض.
+            rb.setFont(ui_theme.qfont(10))
+            rb.setMinimumWidth(rb.fontMetrics().horizontalAdvance(lbl_txt) + 56)
+            if val == "cash":
+                rb.setChecked(True)
+            rb.toggled.connect(lambda checked, v=val: self._set_pos_pay(v) if checked else None)
+            self._pos_pay_group.addButton(rb)
+            row_pay.addWidget(rb)
+        row_pay.addStretch(1)
+        panel.addLayout(row_pay)
 
         # v6.41: invoice discount by percent, by amount, and a separate
         # extra discount — three independent fields, one total.
@@ -619,7 +630,9 @@ class CoreTabsMixin:
         btn_rec.clicked.connect(self.pos_show_receipt)
         row2.addWidget(btn_rec)
         panel.addLayout(row2)
-        tab.addWidget(self.pos_panel)
+        # v6.49: الإجمالي وإتمام البيع مثبّتين تحت الشاشة، مش جوه الصفحة
+        # اللي بتتسكرول، فمايغيبوش أبداً على شاشة 1366×768.
+        outer_lay.addWidget(self.pos_panel, 0)
 
         self.pos_search_refresh()
         self.e_barcode.setFocus()
@@ -820,7 +833,7 @@ class CoreTabsMixin:
         state = {"kind": "none"}
         grp = QButtonGroup(win)
         for val, text in (("none", "بدون خصم"), ("percent", "نسبة % من سعر السطر"), ("amount", "مبلغ ثابت (ج.م) لكل وحدة")):
-            rb = RadioButton(text)
+            rb = QRadioButton(text)
             if val == "none":
                 rb.setChecked(True)
             rb.toggled.connect(lambda chk, v=val: state.__setitem__("kind", v) if chk else None)
@@ -1306,7 +1319,7 @@ class CoreTabsMixin:
         sz_row = QHBoxLayout()
         grp_sz = QButtonGroup(win)
         for val, lbl_txt in (("50x25", "50 × 25 مم"), ("38x25", "38 × 25 مم")):
-            rb = RadioButton(lbl_txt)
+            rb = QRadioButton(lbl_txt)
             if val == "50x25":
                 rb.setChecked(True)
             rb.toggled.connect(lambda c, v=val: sz_state.__setitem__("size", v) if c else None)
@@ -1467,7 +1480,7 @@ class CoreTabsMixin:
         d_row = QHBoxLayout()
         d_grp = QButtonGroup(win)
         for val, lbl_txt in (("none", "بدون خصم"), ("percent", "نسبة %"), ("amount", "مبلغ ثابت (ج.م) لكل وحدة")):
-            rb = RadioButton(lbl_txt)
+            rb = QRadioButton(lbl_txt)
             if val == disc_state["type"]:
                 rb.setChecked(True)
             rb.toggled.connect(lambda chk, v=val: disc_state.__setitem__("type", v) if chk else None)

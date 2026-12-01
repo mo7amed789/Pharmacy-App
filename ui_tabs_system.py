@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QProgressBar,
     QVBoxLayout,
+    QRadioButton,
 )
 from qfluentwidgets import (
     BodyLabel,
@@ -39,7 +40,6 @@ from qfluentwidgets import (
     PasswordLineEdit,
     PrimaryPushButton,
     PushButton,
-    RadioButton,
     StrongBodyLabel,
     SubtitleLabel,
     TableWidget,
@@ -1075,7 +1075,7 @@ class SystemTabsMixin:
         self._set_theme_val = self.theme_name
         tgrp = QButtonGroup(self)
         for val, lbl_txt in (("light", "☀️ فاتح"), ("dark", "🌙 داكن")):
-            rb = RadioButton(lbl_txt)
+            rb = QRadioButton(lbl_txt)
             if val == self.theme_name:
                 rb.setChecked(True)
             rb.toggled.connect(lambda c, v=val: setattr(self, "_set_theme_val", v) if c else None)
@@ -1163,7 +1163,7 @@ class SystemTabsMixin:
         pr_row = QHBoxLayout()
         pgrp = QButtonGroup(self)
         for val, txt in (("windows", "طابعة ويندوز الافتراضية"), ("escpos", "طابعة حرارية ESC/POS مباشرة (خام)")):
-            rb = RadioButton(txt)
+            rb = QRadioButton(txt)
             if val == _ps["type"]:
                 rb.setChecked(True)
             rb.toggled.connect(lambda c, v=val: setattr(self, "_pr_type", v) if c else None)
@@ -1474,7 +1474,7 @@ class SystemTabsMixin:
         rgrp = QButtonGroup(win)
         rrow = QHBoxLayout()
         for val, lbl_txt in (("cashier", "موظف"), ("admin", "مدير")):
-            rb = RadioButton(lbl_txt)
+            rb = QRadioButton(lbl_txt)
             if val == "cashier":
                 rb.setChecked(True)
             rb.toggled.connect(lambda c, v=val: role_state.__setitem__("role", v) if c else None)
