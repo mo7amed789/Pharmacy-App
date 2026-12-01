@@ -142,7 +142,7 @@ class SystemTabsMixin:
         pl.addStretch(1)
         sl.addWidget(pin_box)
 
-        self.lbl_live_update = CaptionLabel("🟢 متصل — آخر تحديث: —")
+        self.lbl_live_update = CaptionLabel("متصل — آخر تحديث: —")
         sl.addWidget(self.lbl_live_update)
 
         sbtns = QHBoxLayout()
@@ -394,12 +394,12 @@ class SystemTabsMixin:
         try:
             running = getattr(self, "mobile_server", None) is not None and self.mobile_server.running
             if running:
-                self.lbl_mobile_status.setText("السيرفر: 🟢 يعمل")
+                self.lbl_mobile_status.setText("السيرفر: يعمل")
                 self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['success']};")
                 self.lbl_mobile_url.setText("الرابط: %s" % self.mobile_server.url)
                 self.btn_mobile_start.setText("⏹ إيقاف السيرفر")
             else:
-                self.lbl_mobile_status.setText("السيرفر: 🔴 متوقف")
+                self.lbl_mobile_status.setText("السيرفر: متوقف")
                 self.lbl_mobile_status.setStyleSheet(f"color: {self.pal['danger']};")
                 self.lbl_mobile_url.setText("الرابط: —")
                 self.btn_mobile_start.setText("تشغيل السيرفر")
