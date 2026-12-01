@@ -151,9 +151,21 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
 
     root.addLayout(btns)
     ui_theme.fit_dialog_widget(dlg, 560 if is_long else 440, 380 if is_long else 210)
-    dlg.adjustSize()
+    # v6.77b: نفس شكل النافذة القديم — إطار ونهايات مدورة وثيم النظام،
+    # بس من غير القناع الشفاف ومن غير أنيميشن الاختفاء.
+    try:
+        ui_theme.apply_win11_window_style(dlg, _THEME_NAME, _ACCENT)
+    except Exception:
+        pass
     try:
         dlg.setWindowModality(Qt.ApplicationModal)
+    except Exception:
+        pass
+    # في وسط البرنامج زي الأول
+    try:
+        if host is not None and host.isVisible():
+            geo = host.frameGeometry()
+            dlg.move(geo.center() - dlg.rect().center())
     except Exception:
         pass
     _OPEN_DIALOGS.append(dlg)
