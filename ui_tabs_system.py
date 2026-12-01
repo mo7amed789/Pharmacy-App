@@ -1660,7 +1660,7 @@ class SystemTabsMixin:
         if not supabase_client.is_configured():
             messagebox.showerror("المزامنة السحابية", "إعداد Supabase غير موجود.", parent=self)
             return
-        if not messagebox.askyesno("سحب الكتالوج من السحابة", "سيُسحب كل المنتجات من السحابة وتحدّث بياناتها وأسعارها محلياً. متابعة؟", parent=self):
+        if not messagebox.askyesno("سحب الكتالوج من السحابة", "سيُسحب كل الأصناف من السحابة وتحدّث بياناتها وأسعارها محلياً. متابعة؟", parent=self):
             return
         self.btn_cloud_pull.setEnabled(False)
         self.show_banner("⏳ جاري سحب الكتالوج من السحابة...", "info")
