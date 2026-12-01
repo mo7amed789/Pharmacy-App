@@ -1669,7 +1669,10 @@ class DB:
 
     # settings an owner wants to see change (internal counters / UI prefs are not logged)
     _TRACKED_SETTINGS = ("pharmacy_name", "pharmacy_phone", "mobile_shared_pin_enabled",
-                         "autosync_enabled", "autobackup_enabled")
+                         "autosync_enabled", "autobackup_enabled",
+                         # v6.63: الإعدادات اللي بتلمس فلوس أو تنبيهات لازم تتسجل في الـaudit
+                         "credit_default_limit", "credit_warn_days",
+                         "expiry_near_days", "expiry_far_days")
 
     def set_setting(self, key, value):
         if key in self._TRACKED_SETTINGS or str(key).startswith("receipt_") or str(key).startswith("printer"):
@@ -3514,6 +3517,92 @@ class DB:
                          "payment_method": "payment", "paid": float(p["amount"] or 0)})
         rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
         return rows[:50]
+
+    def _credit_days(self, key, default):
+        """v6.63: عدد أيام من الإعدادات — أي قيمة غلط ترجع للافتراضي."""
+        try:
+            v = int(float(str(self.get_setting(key, str(default)) or default)))
+        except (TypeError, ValueError):
+            return default
+        return v if v > 0 else default
+
+    def customer_ledger(self, customer_id, date_from=None, date_to=None):
+        """v6.63: كشف حساب العميل — كل حركة على الحساب بترتيب الوقت مع
+        رصيد جاري. قراءة فقط: مش بيعيد حساب customers.balance ومش بيعدله.
+
+        مدين = اللي زوّد الدين (بيع آجل). دائن = اللي قلّل الدين (دفعة أو
+        مرتجع بيع آجل). الرصيد الجاري = مدين - دائن، وبيوصل لرصيد العميل
+        المخزّن. لو السجل مش موزّع على الرصيد المخزّن، بنضيف سطر «فرق غير
+        مسجل» بنفس الفرق — بنعرضه، مش بنشطبه."""
+        cust = self.conn.execute(
+            "SELECT * FROM customers WHERE id=?" + self._cbsql(), (customer_id,)).fetchone()
+        if not cust:
+            raise ValueError("العميل غير موجود")
+        moves = []
+        # (1) بيع آجل: بيزوّد الدين بالجزء غير المدفوع (نفس اللي create_sale بيعمله)
+        sales = self.conn.execute(
+            "SELECT * FROM sales WHERE customer_id=?" + self._ssql()
+            + " AND payment_method='credit' ORDER BY created_at, id", (customer_id,)).fetchall()
+        for s in sales:
+            unpaid = _round(float(s["total"] or 0) - float(s["paid"] or 0))
+            if unpaid <= 0:
+                continue
+            moves.append({"date": (s["created_at"] or "")[:19], "kind": "بيع آجل",
+                          "ref": s["invoice_no"] or "", "debit": unpaid, "credit": 0.0,
+                          "user": s["cashier"] or "", "status": s["status"] or ""})
+            if (s["status"] or "") == "returned":
+                moves.append({"date": (s["created_at"] or "")[:19], "kind": "مرتجع بيع آجل",
+                              "ref": s["invoice_no"] or "", "debit": 0.0, "credit": unpaid,
+                              "user": s["cashier"] or "", "status": "returned"})
+        # (2) دفعات على الحساب
+        pays = self.conn.execute(
+            "SELECT * FROM customer_payments WHERE customer_id=?" + self._esql()
+            + " ORDER BY created_at, id", (customer_id,)).fetchall()
+        for p in pays:
+            moves.append({"date": (p["created_at"] or "")[:19], "kind": "دفعة على الحساب",
+                          "ref": "دفعة", "debit": 0.0, "credit": _round(float(p["amount"] or 0)),
+                          "user": p["user"] or "", "status": "payment"})
+        moves.sort(key=lambda r: (r["date"], r["kind"]))
+        total_debit = _round(sum(m["debit"] for m in moves))
+        total_credit = _round(sum(m["credit"] for m in moves))
+        computed = _round(total_debit - total_credit)
+        stored = _round(float(cust["balance"] or 0))
+        gap = _round(stored - computed)
+        if abs(gap) >= 0.01:
+            # فرق بين السجل والرصيد المخزّن (دفعات قديمة قبل v5.7 مثلاً).
+            # بنعرضه كسطر واضح بدل ما نخفيه جوه الأرقام.
+            moves.append({"date": (moves[-1]["date"] if moves else ""), "kind": "فرق غير مسجل",
+                          "ref": "راجع السجل", "debit": max(gap, 0.0),
+                          "credit": max(-gap, 0.0), "user": "", "status": "gap"})
+        # فلترة المدى (بعد حساب الفرق عشان الإجمالي يفضل مطابق للرصيد)
+        lo = (date_from or "")[:10]
+        hi = (date_to or "")[:10]
+        rows, running = [], 0.0
+        for m in moves:
+            d = (m["date"] or "")[:10]
+            if lo and d and d < lo:
+                continue
+            if hi and d and d > hi:
+                continue
+            running = _round(running + m["debit"] - m["credit"])
+            m["balance"] = running
+            rows.append(m)
+        return {
+            "customer": dict(cust), "rows": rows,
+            "total_debit": _round(sum(r["debit"] for r in rows)),
+            "total_credit": _round(sum(r["credit"] for r in rows)),
+            "closing": _round(sum(r["debit"] for r in rows) - sum(r["credit"] for r in rows)),
+            "stored_balance": stored, "gap": gap,
+            "credit_limit": _round(float(cust["credit_limit"] or 0)),
+            "warn_days": self._credit_days("credit_warn_days", 30),
+            "date_from": lo, "date_to": hi,
+        }
+
+    def customer_ledger_check(self, customer_id):
+        """v6.63: (رصيد السجل، الرصيد المخزّن، الفرق) — بدون أي تعديل."""
+        led = self.customer_ledger(customer_id)
+        computed = _round(led["stored_balance"] - led["gap"])
+        return computed, led["stored_balance"], led["gap"]
 
     # ---------- shifts / expenses ----------
     def open_shift(self, cashier, opening_float=0.0):
