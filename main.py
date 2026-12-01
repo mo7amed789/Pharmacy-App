@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.82 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.83 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -870,13 +870,24 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
             raw_tb = "".join(_tb.format_exception(exc, val, tb))
             safe_tb = redact_text(raw_tb, 4000)
             err_msg = redact_text("%s: %s" % (exc.__name__, val), 400)
+            # v6.83: الشاشة بتقول جملة عربية واحدة + كود، والتفاصيل في اللوج
+            # بس — عشان محدش يشوف اسم استثناء أو مسار ملف في وشه.
             try:
-                app.db.syslog("error", "desktop", "ui_exception", err_msg, safe_tb[-3000:])
+                import errors as _errors
+                code, sentence = _errors.friendly(val, "ui")
+            except Exception:
+                _errors = None
+                code = "----"
+                sentence = ("حصل خطأ غير متوقع أثناء العملية. جرّب تاني، ولو "
+                            "اتكرر ابعت الكود اللي تحت للدعم.")
+            try:
+                app.db.syslog("error", "desktop", "ui_exception",
+                              "[%s] %s" % (code, err_msg), safe_tb[-3000:])
             except Exception:
                 pass
             try:
                 with open(os.path.join(BASE, "error.log"), "a", encoding="utf-8") as f:
-                    f.write("\n[%s] %s\n%s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), err_msg, safe_tb))
+                    f.write("\n[%s] [كود %s] %s\n%s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), code, err_msg, safe_tb))
             except Exception:
                 pass
             _tb.print_exception(exc, val, tb)
@@ -889,11 +900,11 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
                 app._in_error_dialog = True
                 try:
                     ui_dialogs.showerror(
-                        "حدث خطأ غير متوقع",
-                        "تعذّر إكمال العملية الحالية بسبب خطأ غير متوقع.\n\n"
-                        "الخطأ: %s\n\n"
-                        "تم حفظ التفاصيل في ملف error.log بجانب البرنامج.\n"
-                        "يمكنك متابعة العمل أو إعادة المحاولة." % err_msg,
+                        "حصل خطأ",
+                        "%s\n\nكود: %s\n\nالتفاصيل اتسجلت في ملف "
+                        "error.log بجانب البرنامج — ابعت الكود ده لو "
+                        "احتجت مساعدة. تقدر تكمّل شغل عادي."
+                        % (sentence, code),
                         parent=app,
                     )
                 except Exception:
