@@ -34,6 +34,20 @@ def ar_date(value):
         return str(value or "")
 
 
+def ar_datetime(value):
+    """تاريخ ووقت للعرض: dd/mm/yyyy HH:MM (بدون ثواني)."""
+    try:
+        s = str(value or "").strip().replace("T", " ")
+        if not s:
+            return ""
+        if len(s) <= 10:
+            return ar_date(s)
+        d = datetime.strptime(s[:19] if len(s) >= 19 else s[:16], "%Y-%m-%d %H:%M:%S" if len(s) >= 19 else "%Y-%m-%d %H:%M")
+        return "%s %02d:%02d" % (ar_date(d.date()), d.hour, d.minute)
+    except Exception:
+        return ar_date(str(value or "")[:10]) or str(value or "")
+
+
 def _startup_log(msg):
     """Append one timestamped line to startup.log (never passwords/PINs)."""
     try:
