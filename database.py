@@ -540,6 +540,7 @@ class DB:
         self._migrate_roles_branches()
         self._migrate_v6_41()
         self._migrate_v6_42()
+        self._migrate_v6_65()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1265,6 +1266,43 @@ class DB:
             self.conn.execute("ALTER TABLE shifts ADD COLUMN wallet_total REAL DEFAULT 0")
         self.conn.commit()
 
+    def _migrate_v6_65(self):
+        """v6.65: فروق الورديات — مين قفل الدرج، وبأي فرق، وليه.
+
+        إضافة أعمدة فقط على shifts (closed_by, difference_note). بيانات
+        الورديات القديمة تفضل زي ما هي (فاضية)، ومفيش أي تعديل على مبالغ
+        أو فروق قديمة، ومفيش أي شطب تلقائي لأي عجز."""
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(shifts)").fetchall()]
+        if "closed_by" not in cols:
+            self.conn.execute("ALTER TABLE shifts ADD COLUMN closed_by TEXT DEFAULT ''")
+        if "difference_note" not in cols:
+            self.conn.execute("ALTER TABLE shifts ADD COLUMN difference_note TEXT DEFAULT ''")
+        self.conn.commit()
+
+    def shift_count_rules(self):
+        """v6.65: قواعد عدّ الدرج لكل صيدلية.
+
+        tolerance: أكبر فرق مسموح قبل ما يتسجل كفرق (0 = أي فرق يتحسب).
+        reason_required: هل لازم يتكتب سبب لما الفرق يعدّي المسموح؟
+        الاتنين مش بيغيروا أي مبلغ — الفرق بيتسجل زي ما هو، ومفيش شطب."""
+        try:
+            tol = float(str(self.get_setting("shift_count_tolerance", "0") or "0"))
+        except (TypeError, ValueError):
+            tol = 0.0
+        if tol < 0:
+            tol = 0.0
+        req = str(self.get_setting("shift_diff_reason", "0") or "0") in ("1", "true", "True", "نعم")
+        return _round(tol), req
+
+    def shift_differences(self, limit=200):
+        """v6.65: الورديات المقفولة وأصحابها وفروقها — للعرض والمراجعة."""
+        rows = self.conn.execute(
+            """SELECT id, cashier, closed_by, opened_at, closed_at, expected_cash,
+                      counted_cash, difference, difference_note
+               FROM shifts WHERE status='closed' AND closed_at<>''
+               ORDER BY closed_at DESC, id DESC LIMIT ?""", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
     def _migrate_v6_42(self):
         """v6.42 — sale units with their own conversion and price (additive).
 
@@ -1683,7 +1721,9 @@ class DB:
                          "autosync_enabled", "autobackup_enabled",
                          # v6.63: الإعدادات اللي بتلمس فلوس أو تنبيهات لازم تتسجل في الـaudit
                          "credit_default_limit", "credit_warn_days",
-                         "expiry_near_days", "expiry_far_days")
+                         "expiry_near_days", "expiry_far_days",
+                         # v6.65: قواعد عدّ الدرج (بتلمس الفلوس)
+                         "shift_count_tolerance", "shift_diff_reason")
 
     def set_setting(self, key, value):
         if key in self._TRACKED_SETTINGS or str(key).startswith("receipt_") or str(key).startswith("printer"):
@@ -3818,7 +3858,7 @@ class DB:
             self.check_out(username)
         return sh["id"]
 
-    def close_shift(self, shift_id, counted_cash=None, actor=None):
+    def close_shift(self, shift_id, counted_cash=None, actor=None, reason=""):
         """v5.7: closes only an open shift (double-close and closing
         a ghost shift used to be silent no-ops). counted_cash is the
         cash the cashier actually counted; expected/difference are
@@ -3835,14 +3875,22 @@ class DB:
         if counted_cash < 0:
             raise ValueError("مبلغ الدرج لا يمكن أن يكون سالباً")
         summ = self.shift_summary(shift_id)
+        # v6.65: الفرق بيتسجل دايماً؛ السبب بيتطلب بس لو الصيدلية فعّلت
+        # الشرط ده، ولو الفرق عدّى المسموح. مفيش أي تعديل على أي مبلغ.
+        diff_now = _round(counted_cash - summ["expected_cash"])
+        tol, reason_required = self.shift_count_rules()
+        reason = (reason or "").strip()
+        if reason_required and abs(diff_now) > tol and not reason:
+            raise ValueError("الفرق %s — اكتب سبب الفرق قبل إغلاق الوردية" % _round(diff_now))
+        closer = (actor or self.actor or "")
         cur = self.conn.execute(
             """UPDATE shifts SET closed_at=?, cash_total=?, card_total=?,
             wallet_total=?, credit_total=?, expected_cash=?, counted_cash=?, difference=?,
-            status='closed' WHERE id=? AND status='open'""",
+            closed_by=?, difference_note=?, status='closed' WHERE id=? AND status='open'""",
             (_now(), counted_cash, summ["card_total"], summ.get("wallet_total", 0.0),
              summ["credit_unpaid"],
              summ["expected_cash"], counted_cash,
-             _round(counted_cash - summ["expected_cash"]), shift_id))
+             _round(counted_cash - summ["expected_cash"]), closer, reason, shift_id))
         if cur.rowcount == 0:
             raise ValueError("الوردية غير موجودة أو مغلقة بالفعل")
         self._audit_row(actor or self.actor, "close_shift",
@@ -3853,13 +3901,16 @@ class DB:
                         before={"status": "open"},
                         after={"status": "closed", "expected_cash": summ["expected_cash"],
                                "counted_cash": _round(counted_cash),
-                               "difference": _round(counted_cash - summ["expected_cash"])},
+                               "difference": _round(counted_cash - summ["expected_cash"]),
+                               "closed_by": closer, "reason": reason},
                         branch_id=(self.conn.execute(
                             "SELECT branch_id FROM shifts WHERE id=?", (shift_id,)).fetchone() or [None])[0],
                         shift_id=shift_id)
         self.conn.commit()
         summ["counted_cash"] = _round(counted_cash)
         summ["difference"] = _round(counted_cash - summ["expected_cash"])
+        summ["closed_by"] = closer
+        summ["difference_note"] = reason
         return summ
 
     def add_expense(self, kind, amount, notes="", user="", shift_id=None):
