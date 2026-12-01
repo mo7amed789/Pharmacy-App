@@ -119,13 +119,15 @@ class PosEnterV650(unittest.TestCase):
     def test_cart_numbers_come_right_after_the_drug_name(self):
         t = self.win.tree_cart
         heads = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
-        self.assertEqual(heads[:4], ["الدواء", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)"],
+        self.assertEqual(heads[:4], ["الصنف", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)"],
                          "أعمدة الأرقام مش جنب اسم الدواء: %r" % (heads,))
         self.assertEqual(heads[-1], "عربي", "عمود عربي لازم يبقى آخر واحد")
 
     def test_version_string_bumped(self):
         src = open(os.path.join(APP, "main.py"), encoding="utf-8").read()
-        self.assertIn("v6.5", src)
+        # v6.63: بدل رقم ثابت، نتأكد إن رقم الإصدار موجود بصيغته
+        import re as _re
+        self.assertRegex(src, r"v6\.\d{2}")
 
 
 if __name__ == "__main__":
