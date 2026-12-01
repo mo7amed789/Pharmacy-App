@@ -49,6 +49,7 @@ from database import (
     discount_label,
     drug_default_line_discount,
     ean13_png_bytes,
+    unit_label,
     unit_price,
     units_for_qty,
 )
@@ -382,7 +383,7 @@ class CoreTabsMixin:
             rows.append((
                 ("⏳ محذوف مؤقتاً — " + d["trade_en"]) if held else d["trade_en"],
                 d.get("trade_ar", ""),
-                it["pack_level"],
+                unit_label(d, it["pack_level"]),
                 it["qty_display"],
                 ui_theme.price_cell(up),
                 ui_theme.price_cell(_ld),
@@ -451,6 +452,10 @@ class CoreTabsMixin:
         left.addWidget(StrongBodyLabel("نتائج البحث (اضغط مرتين للإضافة):"))
         self.list_search = self.make_drug_search_tree(min_height=240)
         self.list_search.drugActivated.connect(lambda _d: self.pos_add_selected())
+        try:
+            self.list_search.itemSelectionChanged.connect(self._pos_units_from_selection)
+        except Exception:
+            pass
         left.addWidget(self.list_search, 1)
 
         unit_row = QHBoxLayout()
@@ -461,14 +466,12 @@ class CoreTabsMixin:
         unit_row.addSpacing(8)
         unit_row.addWidget(StrongBodyLabel("وحدة البيع:"))
         self._pos_unit = "box"
-        self._pos_unit_group = QButtonGroup(self)
-        for val, lbl_txt in (("box", "علبة (Box)"), ("strip", "شريط (Strip)"), ("pill", "حبة (Pill)")):
-            rb = RadioButton(lbl_txt)
-            if val == "box":
-                rb.setChecked(True)
-            rb.toggled.connect(lambda checked, v=val: self._set_pos_unit(v) if checked else None)
-            self._pos_unit_group.addButton(rb)
-            unit_row.addWidget(rb)
+        self._pos_unit_keys = ["box", "strip", "pill"]
+        self.cb_pos_unit = ComboBox()
+        self.cb_pos_unit.setMinimumWidth(190)
+        self.cb_pos_unit.currentIndexChanged.connect(self._pos_unit_changed)
+        unit_row.addWidget(self.cb_pos_unit)
+        self._fill_pos_units(None)
         unit_row.addWidget(StrongBodyLabel("الكمية:"))
         self.e_qty = LineEdit()
         self.e_qty.setText("1")
@@ -624,6 +627,52 @@ class CoreTabsMixin:
     def _set_pos_unit(self, val):
         self._pos_unit = val
 
+    # ---------- sale units with their own price (v6.42) ----------
+    def _pos_units_from_selection(self):
+        """Keep the POS unit list in step with the drug the cashier picked,
+        so a drug's own units (large / middle / small) show up with their
+        own prices before the line is added."""
+        drug = None
+        try:
+            drug = self.list_search.selected_drug()
+        except Exception:
+            drug = None
+        self._fill_pos_units(drug)
+
+    def _fill_pos_units(self, drug):
+        """A drug with no units of its own gets exactly the old
+        box / strip / pill list, so nothing changes for it."""
+        keys = ["box", "strip", "pill"]
+        if drug:
+            allowed = allowed_units(drug)
+            keys = [k for k in ("box", "strip", "pill") if k in allowed]
+            keys += [k for k in allowed if str(k).startswith("u:")]
+        if not keys:
+            keys = ["box"]
+        keep = getattr(self, "_pos_unit", "box")
+        idx = keys.index(keep) if keep in keys else 0
+        self._pos_unit_keys = keys
+        self.cb_pos_unit.blockSignals(True)
+        self.cb_pos_unit.clear()
+        for k in keys:
+            label = unit_label(drug, k) if drug else {
+                "box": "علبة", "strip": "شريط", "pill": "حبة"}.get(k, k)
+            extra = ""
+            if drug:
+                try:
+                    extra = " — %s" % money(unit_price(drug, k))
+                except Exception:
+                    extra = ""
+            self.cb_pos_unit.addItem("%s%s" % (label, extra), userData=k)
+        self.cb_pos_unit.setCurrentIndex(idx)
+        self._pos_unit = keys[idx]
+        self.cb_pos_unit.blockSignals(False)
+
+    def _pos_unit_changed(self, _idx):
+        k = self.cb_pos_unit.currentData()
+        if k:
+            self._pos_unit = k
+
     def _set_pos_pay(self, val):
         self._pos_pay = val
 
@@ -762,7 +811,7 @@ class CoreTabsMixin:
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(8)
 
-        lbl = StrongBodyLabel("%s — %s — سعر الوحدة: %s" % (d["trade_en"], it["pack_level"], money(up)))
+        lbl = StrongBodyLabel("%s — %s — سعر الوحدة: %s" % (d["trade_en"], unit_label(d, it["pack_level"]), money(up)))
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
         lay.addWidget(CaptionLabel("خصم الدواء الافتراضي: %s" % (discount_label(d) or "بدون خصم")))
@@ -952,7 +1001,9 @@ class CoreTabsMixin:
         lines = [_pharmacy_name, "فاتورة: %s" % inv, "-" * 34]
         for it in cart:
             up = unit_price(it["drug"], it["pack_level"])
-            lines.append("%s x%s @ %s = %s" % (it["drug"]["trade_en"], it["qty_display"], money(up), money(up * float(it["qty_display"]))))
+            lines.append("%s x%s %s @ %s = %s" % (it["drug"]["trade_en"], it["qty_display"],
+                                                  unit_label(it["drug"], it["pack_level"]),
+                                                  money(up), money(up * float(it["qty_display"]))))
             _dv = (it["drug"].get("dosage_value") or "").strip()
             if _dv:
                 lines.append("   الجرعة: %s" % _dv)
