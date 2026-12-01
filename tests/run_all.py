@@ -89,7 +89,10 @@ def main():
                  "test_dialog_v677.py",
                  "test_dialog_v679.py",
                  "test_headings_v680.py",
-                 "test_delivery_v681.py"):
+                 "test_delivery_v681.py",
+                 "test_security_v682.py",
+                 "test_security_v683.py",
+                 "test_updater_v683.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",

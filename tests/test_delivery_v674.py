@@ -30,9 +30,9 @@ def setup_db(stock_units=100):
     return db, drug_id
 
 
-def driver_of(db, name="محمد سيد", alias="أبو سيد", code="1234", cash_float=200):
+def driver_of(db, name="محمد سيد", alias="أبو سيد", code="123456", cash_float=200):
     existing = [d for d in delivery.list_drivers(db, active_only=False)
-                if d["code"] == code]
+                if (d.get("code_hash") or "")]
     if existing:
         return existing[0]["id"]
     return delivery.add_driver(db, name, alias=alias, code=code,
@@ -94,17 +94,22 @@ class TestNoDoubleCounting(unittest.TestCase):
         self.assertEqual(count(db, "delivery_orders", "prepared_by='هبة'"), 0)
 
     # 2ب — التحضير بعد الاستلام ميرجعش الطلبية لـ"جاهزة"
-    def test_prepare_after_pickup_is_refused(self):
-        # طلبية خرجت مع السواق من غير تحضير مسجل: التحضير بعد كده
-        # ميرجعهاش «جاهزة» وميلمسش حالتها.
+    def test_pickup_of_an_unprepared_order_is_refused(self):
+        # v6.82: الاستلام لطلبية «جاهزة» بس. قبل كده كان بيقبل «جديد» و
+        # «بيتحضّر» كمان، يعني السواق ياخد طلبية لسه بتتحضّر. دلوقتي
+        # المحاولة بترجع خطأ والطلبية تفضل زي ما هي.
         db, drug_id = setup_db()
-        oid, _d = make_order(db, drug_id, prepare=False)
-        self.assertEqual(delivery.get_order(db, oid)["status"], "out")
+        oid, did = make_order(db, drug_id, prepare=False, pick=False)
+        self.assertEqual(delivery.get_order(db, oid)["status"], "new")
         with self.assertRaises(ValueError):
-            delivery.mark_prepared(db, oid, "هبة")
+            delivery.mark_picked(db, oid, did)
         o = delivery.get_order(db, oid)
-        self.assertEqual(o["status"], "out")
-        self.assertFalse(o["prepared_by"])
+        self.assertEqual(o["status"], "new")
+        self.assertFalse(o["picked_at"])
+        # وبعد التحضير بقت مسموحة
+        delivery.mark_prepared(db, oid, "هبة")
+        delivery.mark_picked(db, oid, did)
+        self.assertEqual(delivery.get_order(db, oid)["status"], "out")
 
     # 3 — مرتجع بعد التسليم مرة واحدة بس
     def test_refuse_after_delivery_once(self):

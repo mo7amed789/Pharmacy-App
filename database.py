@@ -559,6 +559,7 @@ class DB:
         self._migrate_v6_42()
         self._migrate_v6_65()
         self._migrate_v6_74()
+        self._migrate_v6_82()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1362,6 +1363,62 @@ class DB:
         if "settled_at" not in cols:
             self.conn.execute("ALTER TABLE delivery_orders ADD COLUMN settled_at TEXT DEFAULT ''")
         self.conn.commit()
+
+    def _migrate_v6_82(self):
+        """v6.82: كود السواق بيتخزن hash بدل النص (6 أرقام للأكواد الجديدة).
+
+        الأكواد القديمة (4 أرقام) بتتحوّل hash في مكانها بنفس الكود —
+        مش بنولّد كود جديد ومش بنوقف كود شغّال. السبب: البرنامج ممكن
+        يتحدّث وطلبية مع سواق في الشارع، وكود بيقف في نص الشيفت بيضيّع
+        طلبية. النص القديم بيتشال (ده اللي بيسدّ الثغرة)، والكود بيفضل
+        شغّال زي ما هو، وشاشة السواقين بتنصح بكود جديد 6 أرقام لما
+        الصيدلي يبقى فاضي.
+        """
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(delivery_drivers)").fetchall()]
+        except Exception:
+            return
+        if not cols:
+            return
+        if "code_salt" not in cols:
+            self.conn.execute(
+                "ALTER TABLE delivery_drivers ADD COLUMN code_salt TEXT DEFAULT ''")
+        if "code_hash" not in cols:
+            self.conn.execute(
+                "ALTER TABLE delivery_drivers ADD COLUMN code_hash TEXT DEFAULT ''")
+        if "code_legacy" not in cols:
+            self.conn.execute(
+                "ALTER TABLE delivery_drivers ADD COLUMN code_legacy INTEGER DEFAULT 0")
+        self.conn.commit()
+        try:
+            rows = self.conn.execute(
+                "SELECT id, full_name, code FROM delivery_drivers"
+                " WHERE COALESCE(code,'')<>'' AND COALESCE(code_hash,'')=''"
+            ).fetchall()
+        except Exception:
+            return
+        if not rows:
+            return
+        legacy = []
+        for r in rows:
+            code = str(r["code"] or "").strip()
+            salt = secrets.token_bytes(16)
+            dk = hashlib.pbkdf2_hmac("sha256", code.encode("utf-8"), salt, 120000)
+            self.conn.execute(
+                "UPDATE delivery_drivers SET code='', code_salt=?, code_hash=?,"
+                " code_legacy=1, code_changed_at=? WHERE id=?",
+                (salt.hex(), dk.hex(), datetime.now().isoformat(timespec="seconds"),
+                 r["id"]))
+            legacy.append(r["full_name"])
+        self.conn.commit()
+        try:
+            self.set_setting("delivery_codes_legacy", "، ".join(legacy))
+            self.audit("", "delivery_driver_code",
+                       "hashed %d existing driver codes in place (4-digit kept working)"
+                       % len(legacy))
+        except Exception:
+            pass
 
     def _migrate_v6_65(self):
         """v6.65: فروق الورديات — مين قفل الدرج، وبأي فرق، وليه.

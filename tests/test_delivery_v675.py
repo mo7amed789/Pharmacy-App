@@ -32,10 +32,11 @@ def setup_db(stock_units=100):
 
 
 def driver_of(db):
-    existing = [d for d in delivery.list_drivers(db, active_only=False) if d["code"] == "1234"]
+    existing = [d for d in delivery.list_drivers(db, active_only=False)
+                if (d.get("code_hash") or "")]
     if existing:
         return existing[0]["id"]
-    return delivery.add_driver(db, "محمد سيد", alias="أبو سيد", code="1234",
+    return delivery.add_driver(db, "محمد سيد", alias="أبو سيد", code="123456",
                                cash_float=200, user="admin")
 
 

@@ -35,8 +35,9 @@ class TestDriverPage(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="dlv672_")
         cls.db_path = os.path.join(cls.tmp, "t.db")
         db = database.DB(path=cls.db_path)
-        cls.driver_id = delivery.add_driver(db, "محمد سيد", alias="أبو سيد",
-                                            phone="01001234567", code="1234",
+        cls.driver_id, cls.driver_code = delivery.add_driver_with_code(
+                                            db, "محمد سيد", alias="أبو سيد",
+                                            phone="01001234567", code="123456",
                                             user="admin")
         items = [{"drug_id": None, "qty_units": 10, "qty_display": 1,
                   "unit_price": 50, "line_total": 50}]
@@ -94,7 +95,7 @@ class TestDriverPage(unittest.TestCase):
             db.close()
 
     def test_unknown_order_refused(self):
-        code, body = self._post({"order_no": "DLV-19000101-9999", "code": "1234"})
+        code, body = self._post({"order_no": "DLV-19000101-9999", "code": self.driver_code})
         self.assertEqual(code, 404)
 
     def test_missing_fields_refused(self):
@@ -102,7 +103,7 @@ class TestDriverPage(unittest.TestCase):
         self.assertEqual(code, 400)
 
     def test_correct_code_records_pickup(self):
-        code, body = self._post({"order_no": self.order_no, "code": "1234"})
+        code, body = self._post({"order_no": self.order_no, "code": self.driver_code})
         self.assertEqual(code, 200, body)
         self.assertTrue(body["ok"])
         self.assertEqual(body["driver"], "أبو سيد")
@@ -119,7 +120,7 @@ class TestDriverPage(unittest.TestCase):
             db.close()
 
     def test_second_pickup_refused(self):
-        code, body = self._post({"order_no": self.order_no, "code": "1234"})
+        code, body = self._post({"order_no": self.order_no, "code": self.driver_code})
         self.assertEqual(code, 409)   # الطلبية خرجت خلاص
 
 

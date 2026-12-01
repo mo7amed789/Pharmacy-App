@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.81 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.82 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1108,6 +1108,19 @@ def main():
         win.raise_()
         win.activateWindow()
         _startup_log("main window shown")
+
+        # v6.82: تصليح قواعد جدار الحماية من نفسه مع كل تشغيل — القواعد
+        # المعروفة بتتحدد على شبكة الهوت سبوت (العامة) وlocalsubnet
+        # (الخاصة). في ثريد لوحده عشان ما يعلّقش التشغيل، ولو مش مسؤول
+        # بيكتب في firewall.log ويكمّل عادي.
+        def _firewall_self_repair():
+            try:
+                import firewall as _fw
+                _fw.self_repair_on_startup()
+            except Exception as _e:
+                _startup_log("firewall self-repair skipped: %s" % _e)
+
+        threading.Thread(target=_firewall_self_repair, daemon=True).start()
         qapp.exec()
     except Exception as exc:
         import traceback

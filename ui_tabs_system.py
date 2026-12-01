@@ -688,6 +688,13 @@ class SystemTabsMixin:
                     lines.append("⚠️ البرنامج لا يعمل كمسؤول.")
             except Exception as e:
                 lines.append("❓ جدار الحماية: تعذر الفحص (%s)" % e)
+        # v6.82: الشبكات المسموحة للدريفر + آخر محاولة اتصال اترفضت — في
+        # التشخيص نفسه عشان السبب يبان بدل ما يفضل صامت.
+        if firewall is not None:
+            try:
+                lines.extend(firewall.status_lines(self.db))
+            except Exception:
+                pass
         try:
             if hotspot is not None:
                 st = hotspot.get_hotspot_status()
@@ -2254,8 +2261,19 @@ class SystemTabsMixin:
                         parent=self)
                     return
                 updated, _rollback = result
+                # v6.83: لو التحديث مش موقّع، بنقوله بصراحة بدل ما يعدّي ساكت
+                note = ""
+                try:
+                    st = self.db.get_setting(
+                        getattr(updater, "K_SIGN_STATE", "update_sign_state"), "")
+                    txt = self.db.get_setting(
+                        getattr(updater, "K_SIGN_NOTE", "update_sign_note"), "")
+                    if st and st != "signed":
+                        note = "\n\n⚠️ " + (txt or "التحديث ده مش موقّع.")
+                except Exception:
+                    note = ""
                 self.show_banner("✅ تم تثبيت التحديث — أعد تشغيل البرنامج", "success")
-                messagebox.showinfo("تم التحديث", "تم تثبيت التحديث (%d ملف).\nأغلق البرنامج وشغّله من جديد." % updated, parent=self)
+                messagebox.showinfo("تم التحديث", "تم تثبيت التحديث (%d ملف).\nأغلق البرنامج وشغّله من جديد." % updated + note, parent=self)
             self._ui_post(ui)
 
         cloud_sync.run_in_background(work, done)

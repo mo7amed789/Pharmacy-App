@@ -17,7 +17,10 @@ sales / sale_items / sale_returns / shifts من الملف ده؛ البيع و�
   • كود السواق بيتكتب كل مرة عند الاستلام.
 """
 import datetime
+import hashlib
+import hmac
 import random
+import secrets
 import sqlite3
 import threading
 
@@ -76,69 +79,125 @@ def slip_size(db):
 
 
 # ---------------------------------------------------------------- سواقين
+# v6.82: كود السواق 6 أرقام من secrets، ومخزّن hash — مش نص.
+# الكود بيظهر مرة واحدة بس وقت ما بيتولد أو يتغير (شاشة السواقين).
+CODE_DIGITS = 6
+CODE_PBKDF2_ROUNDS = 120000
+CODE_SALT_BYTES = 16
+
+
 def _clean_code(code):
     code = "".join(ch for ch in str(code or "") if ch.isdigit())
-    return code[:6]
+    return code[:CODE_DIGITS]
+
+
+def _hash_code(code, salt_hex=None):
+    """(salt_hex, hash_hex) — PBKDF2-SHA256 مع ملح لكل سواق."""
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(CODE_SALT_BYTES)
+    dk = hashlib.pbkdf2_hmac("sha256", str(code).encode("utf-8"), salt, CODE_PBKDF2_ROUNDS)
+    return salt.hex(), dk.hex()
+
+
+def _code_matches(code, salt_hex, hash_hex):
+    try:
+        if not (salt_hex and hash_hex):
+            return False
+        _salt, dk = _hash_code(code, salt_hex)
+        return hmac.compare_digest(dk, str(hash_hex))
+    except Exception:
+        return False
 
 
 def code_taken(db, code, exclude_id=None):
-    row = db.conn.execute(
-        "SELECT id FROM delivery_drivers WHERE code=? AND id<>?",
-        (code, exclude_id or -1)).fetchone()
-    return row is not None
+    """الكود مستخدم عند سواق تاني؟ المقارنة بالـhash، مفيش نص مخزّن."""
+    code = _clean_code(code)
+    if not code:
+        return False
+    rows = db.conn.execute(
+        "SELECT id, code_salt, code_hash FROM delivery_drivers").fetchall()
+    for r in rows:
+        if exclude_id is not None and r["id"] == exclude_id:
+            continue
+        if _code_matches(code, r["code_salt"], r["code_hash"]):
+            return True
+    return False
 
 
-def gen_code(db, digits=4):
-    """كود رقمي مش مستخدم. مش تخمين عشوائي أعمى — بنعيد لحد ما نلاقي فاضي."""
+def gen_code(db, digits=CODE_DIGITS):
+    """كود رقمي مش مستخدم، من secrets (مش random)."""
+    digits = int(digits or CODE_DIGITS)
     for _ in range(200):
-        code = "".join(random.choice("0123456789") for _ in range(digits))
+        code = "%0*d" % (digits, secrets.randbelow(10 ** digits))
         if not code_taken(db, code):
             return code
     raise RuntimeError("مش قادر أولّد كود فاضي — عدد السواقين كبير على %d أرقام" % digits)
 
 
+def _set_code(db, driver_id, code):
+    salt_hex, hash_hex = _hash_code(code)
+    db.conn.execute(
+        "UPDATE delivery_drivers SET code='', code_salt=?, code_hash=?,"
+        " code_legacy=0, code_changed_at=? WHERE id=?",
+        (salt_hex, hash_hex, _now(), driver_id))
+    db.conn.commit()
+
+
 def add_driver(db, full_name, alias="", phone="", cash_float=0.0,
                code=None, user="", notes=""):
+    """إضافة سواق. الكود بيتولد 6 أرقام لو مش متحدد، وبيتخزن hash بس."""
+    did, _code = add_driver_with_code(db, full_name, alias=alias, phone=phone,
+                                      cash_float=cash_float, code=code,
+                                      user=user, notes=notes)
+    return did
+
+
+def add_driver_with_code(db, full_name, alias="", phone="", cash_float=0.0,
+                         code=None, user="", notes=""):
+    """زي add_driver بس بترجع (id, الكود الجديد) — الكود بيتعرض مرة واحدة."""
     full_name = (full_name or "").strip()
     if not full_name:
         raise ValueError("اسم السواق مطلوب")
     code = _clean_code(code) if code else gen_code(db)
-    if not code:
-        raise ValueError("الكود لازم أرقام")
+    if len(code) != CODE_DIGITS:
+        raise ValueError("الكود لازم %d أرقام" % CODE_DIGITS)
     if code_taken(db, code):
         raise ValueError("الكود ده مستخدم بالفعل")
     cur = db.conn.execute(
         """INSERT INTO delivery_drivers
            (full_name, alias, phone, code, cash_float, active, notes,
             created_at, code_changed_at)
-           VALUES (?,?,?,?,?,1,?,?,?)""",
-        (full_name, (alias or "").strip(), (phone or "").strip(), code,
+           VALUES (?,?,?,'',?,1,?,?,?)""",
+        (full_name, (alias or "").strip(), (phone or "").strip(),
          float(cash_float or 0), (notes or "").strip(), _now(), _now()))
     db.conn.commit()
     did = cur.lastrowid
+    _set_code(db, did, code)
     if hasattr(db, "audit"):
-        db.audit(user or "", "delivery_driver_add", "%s (%s)" % (full_name, code))
-    return did
+        # الكود نفسه مبيتكتبش في اللوج — بس إن كود اتعمل.
+        db.audit(user or "", "delivery_driver_add", "%s (code issued)" % full_name)
+    return did, code
 
 
 def set_driver_code(db, driver_id, code=None, user=""):
-    """تغيير الكود. القديم بيقف على طول. التغيير بيتكتب في audit_log."""
+    """تغيير الكود. القديم بيقف على طول، والجديد بيتعرض مرة واحدة.
+
+    الكود بيتخزن hash — القيمة نفسها مبتتكتبش في audit_log ولا في أي لوج،
+    اللوج بيقول بس إن الكود اتغير.
+    """
     row = db.conn.execute(
         "SELECT id, full_name FROM delivery_drivers WHERE id=?",
         (driver_id,)).fetchone()
     if not row:
         raise ValueError("السواق مش موجود")
     code = _clean_code(code) if code else gen_code(db)
-    if not code:
-        raise ValueError("الكود لازم أرقام")
-    if code_taken(db, code, exclude_id=driver_id):
+    if len(code) != CODE_DIGITS:
+        raise ValueError("الكود لازم %d أرقام" % CODE_DIGITS)
+    if code_taken(code=code, db=db, exclude_id=driver_id):
         raise ValueError("الكود ده مستخدم بالفعل")
-    db.conn.execute(
-        "UPDATE delivery_drivers SET code=?, code_changed_at=? WHERE id=?",
-        (code, _now(), driver_id))
-    db.conn.commit()
+    _set_code(db, driver_id, code)
     if hasattr(db, "audit"):
-        db.audit(user or "", "delivery_driver_code", "%s -> %s" % (row["full_name"], code))
+        db.audit(user or "", "delivery_driver_code",
+                 "%s (code changed)" % row["full_name"])
     return code
 
 
@@ -166,13 +225,16 @@ def get_driver(db, driver_id):
 
 
 def driver_by_code(db, code):
+    """السواق صاحب الكود ده (السواقين الشغالين بس) — بالـhash مش بالنص."""
     code = _clean_code(code)
     if not code:
         return None
-    r = db.conn.execute(
-        "SELECT * FROM delivery_drivers WHERE code=? AND active=1",
-        (code,)).fetchone()
-    return dict(r) if r else None
+    rows = db.conn.execute(
+        "SELECT * FROM delivery_drivers WHERE active=1").fetchall()
+    for r in rows:
+        if _code_matches(code, r["code_salt"], r["code_hash"]):
+            return dict(r)
+    return None
 
 
 def display_name(driver):
@@ -322,8 +384,12 @@ def mark_picked(db, order_id, driver_id, ip=""):
     o = get_order(db, order_id)
     if not o:
         raise ValueError("الطلبية مش موجودة")
-    if o["status"] not in ("ready", "preparing", "new"):
-        raise ValueError("الطلبية دي مش جاهزة للاستلام (حالتها: %s)" %
+    # v6.82: الاستلام لطلبية «جاهزة» بس — اللي اتقالت لها «تم التحضير».
+    # قبل كده كان بيقبل جديد وبيتحضّر كمان، يعني السواق ياخد طلبية
+    # لسه بتتحضّر.
+    if o["status"] != "ready":
+        raise ValueError("الطلبية دي مش جاهزة للاستلام (حالتها: %s) — "
+                         "لازم تتحضّر الأول" %
                          AR_STATUS.get(o["status"], o["status"]))
     reserve_for_order(db, order_id, user=o.get("prepared_by") or "", ip=ip)
     db.conn.execute(
@@ -345,6 +411,67 @@ def log_pickup_fail(db, order_no, code, reason, ip=""):
         " VALUES (?,?,0,?,?,?)",
         (o.get("id"), d.get("id"), str(reason or "")[:120], ip or "", _now()))
     db.conn.commit()
+
+
+# ------------------------------------------------- حدود محاولات الاستلام
+# v6.82: المحاولات الغلط بقت محسوبة على 3 مستويات: الطلبية، الـIP،
+# والكل مع بعض — والعدّ من قاعدة البيانات مش من الذاكرة (الذاكرة
+# بتتصفّر مع كل إعادة تشغيل، والكود كان بيتخمّن من غير حد).
+PICKUP_WINDOW_MIN = 15
+PICKUP_MAX_PER_ORDER = 5
+PICKUP_MAX_PER_IP = 10
+PICKUP_MAX_GLOBAL = 30
+
+
+def _pickup_since(minutes=PICKUP_WINDOW_MIN):
+    # نفس صيغة delivery_pickup_log.created_at (_now) بالظبط — المقارنة نصية.
+    return (datetime.datetime.now()
+            - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def pickup_attempts(db, order_no="", ip="", minutes=PICKUP_WINDOW_MIN):
+    """عدّ المحاولات الفاشلة في آخر نافذة زمنية: (per_order, per_ip, global)."""
+    since = _pickup_since(minutes)
+    per_order = 0
+    try:
+        if order_no:
+            row = db.conn.execute(
+                "SELECT COUNT(*) c FROM delivery_pickup_log l"
+                " JOIN delivery_orders o ON o.id=l.order_id"
+                " WHERE l.ok=0 AND l.created_at>=? AND o.order_no=?",
+                (since, order_no)).fetchone()
+            per_order = int(row["c"] or 0)
+    except Exception:
+        per_order = 0
+    try:
+        row = db.conn.execute(
+            "SELECT COUNT(*) c FROM delivery_pickup_log"
+            " WHERE ok=0 AND created_at>=? AND ip=?",
+            (since, ip or "")).fetchone()
+        per_ip = int(row["c"] or 0)
+    except Exception:
+        per_ip = 0
+    try:
+        row = db.conn.execute(
+            "SELECT COUNT(*) c FROM delivery_pickup_log"
+            " WHERE ok=0 AND created_at>=?", (since,)).fetchone()
+        global_n = int(row["c"] or 0)
+    except Exception:
+        global_n = 0
+    return per_order, per_ip, global_n
+
+
+def pickup_blocked(db, order_no="", ip="", minutes=PICKUP_WINDOW_MIN):
+    """رسالة عربية لو الحد اتعدّى، أو "" لو لسه مسموح."""
+    per_order, per_ip, global_n = pickup_attempts(db, order_no, ip, minutes)
+    if per_order >= PICKUP_MAX_PER_ORDER:
+        return ("محاولات كتير غلط على الطلبية دي — استنى %d دقيقة أو كلّم الصيدلية"
+                % minutes)
+    if per_ip >= PICKUP_MAX_PER_IP:
+        return ("محاولات كتير غلط من الجهاز ده — استنى %d دقيقة" % minutes)
+    if global_n >= PICKUP_MAX_GLOBAL:
+        return ("محاولات استلام غلط كتير دلوقتي — استنى %d دقيقة" % minutes)
+    return ""
 
 
 def cash_due_for_driver(db, driver_id, shift_id=None, day=None):

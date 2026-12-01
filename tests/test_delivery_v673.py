@@ -38,9 +38,9 @@ def make_order(db, drug_id, qty=1, pay="cod", when="2026-12-01"):
         delivery_fee=0, payment_mode=pay, when=when)
     delivery.mark_prepared(db, oid, "نورهان")
     existing = [d for d in delivery.list_drivers(db, active_only=False)
-                if d["code"] == "1234"]
+                if (d.get("code_hash") or "")]
     did = existing[0]["id"] if existing else delivery.add_driver(
-        db, "محمد سيد", alias="أبو سيد", code="1234",
+        db, "محمد سيد", alias="أبو سيد", code="123456",
         cash_float=200, user="admin")
     delivery.mark_picked(db, oid, did)
     return oid, did
@@ -92,7 +92,7 @@ class TestDeliver(unittest.TestCase):
                                           "qty_units": 1, "line_total": 10}],
                                     entered_by="هبة")
         delivery.mark_prepared(db, oid, "نورهان")
-        did = delivery.add_driver(db, "سواق", code="1234")
+        did = delivery.add_driver(db, "سواق", code="123456")
         delivery.mark_picked(db, oid, did)
         with self.assertRaises(ValueError):
             delivery.deliver_order(db, oid, "هبة")
