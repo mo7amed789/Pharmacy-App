@@ -209,9 +209,13 @@ class LabelsV666(unittest.TestCase):
         self.assertIn("report_tools.print_html(", src)
 
     def test_version_is_bumped(self):
+        """الإصدار لازم يبقى 6.66 أو أحدث (الباتشات اللي بعده بترفعه)."""
+        import re
         with open(os.path.join(APP, "main.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertIn("v6.66", src)
+        m = re.search(r"v6\.(\d+)", src)
+        self.assertTrue(m, "مفيش رقم إصدار في main.py")
+        self.assertGreaterEqual(int(m.group(1)), 66)
         self.assertNotIn("v6.65", src)
 
     def test_labels_do_not_touch_stock_or_money(self):
