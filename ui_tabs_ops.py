@@ -1633,7 +1633,7 @@ class OpsTabsMixin:
         if self.current_shift:
             members = "، ".join(m["username"] for m in self.db.shift_members(self.current_shift["id"]))
             flt = (" — رصيد أول المدة %s" % money(self.current_shift["opening_float"])) if self.is_admin else ""
-            self.lbl_shift.setText("الوردية الحالية: #%d — فتحت %s%s — الموظفون: %s" % (self.current_shift["id"], self.current_shift["opened_at"], flt, members))
+            self.lbl_shift.setText("الوردية الحالية: #%d — فتحت %s%s — الموظفون: %s" % (self.current_shift["id"], ar_datetime(self.current_shift["opened_at"]), flt, members))
         else:
             self.lbl_shift.setText("لا توجد وردية مفتوحة — افتح وردية قبل البيع")
         ui_theme.set_table_rows(
@@ -1974,9 +1974,18 @@ class OpsTabsMixin:
             ui_theme.set_table_rows(self.tree_ai, [("لا توجد أصناف تحتاج طلب حالياً ✅", "—", "—", "—", "—", "—", "—", "—", "—")])
         else:
             p = ui_theme.palette(self.theme_name, self.ui_accent)
+            ar_names = {}
+            try:
+                ids = [int(r["drug_id"]) for r in shown]
+                if ids:
+                    q = "SELECT id, trade_ar FROM drugs WHERE id IN (%s)" % ",".join("?" * len(ids))
+                    for row in self.db.conn.execute(q, ids).fetchall():
+                        ar_names[int(row["id"])] = (row["trade_ar"] or "").strip()
+            except Exception:
+                ar_names = {}
             rows = [
                 (
-                    r["drug_name"], "%.1f" % r["stock_boxes"], "%.2f" % r["daily_rate"],
+                    ("%s %s" % (r["drug_name"], ar_names.get(int(r["drug_id"]), ""))).strip(), "%.1f" % r["stock_boxes"], "%.2f" % r["daily_rate"],
                     "%.0f" % r["forecast_total"], "%.0f" % r["reorder_point"],
                     r["suggested_boxes"], r["supplier_name"], r["urgency"], "%d%%" % r["confidence"],
                 )
@@ -2067,8 +2076,8 @@ class OpsTabsMixin:
             daily = []
         stock_days = ("%.1f يوم" % row["days_of_stock"]) if row["days_of_stock"] < 900 else "— (لا يوجد معدل بيع)"
         self.lbl_ai_detail.setText(
-            "تفاصيل: %s — معدل البيع %.2f وحدة/يوم | الاتجاه: %s (%+.1f%%) | الثقة: %d%%\n"
-            "المخزون الحالي يكفي %s | نقطة إعادة الطلب: %.0f وحدة | الكمية المقترحة: %d علبة (%d وحدة) | الطريقة: %s"
+            "تفاصيل: %s — معدل البيع %.2f وحدة/يوم • الاتجاه: %s (%+.1f%%) • الثقة: %d%%\n"
+            "المخزون الحالي يكفي %s • نقطة إعادة الطلب: %.0f وحدة • الكمية المقترحة: %d علبة (%d وحدة) | الطريقة: %s"
             % (
                 row["drug_name"], row["daily_rate"], row["trend"], row["trend_pct"],
                 row["confidence"], stock_days, row["reorder_point"],

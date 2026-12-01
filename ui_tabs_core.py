@@ -306,7 +306,7 @@ class CoreTabsMixin:
     # =========================================================================
     def drug_label(self, d):
         _sf = " ".join(x for x in (d.get("strength", ""), d.get("form", "")) if x)
-        return "%s — %s (%s) | %s | المخزون: %.1f علبة" % (
+        return "%s — %s (%s) • %s • المخزون: %.1f علبة" % (
             d["trade_en"], d.get("trade_ar", ""), _sf, money(d["sell_price"]), d.get("stock_boxes", 0)
         )
 
@@ -2179,7 +2179,7 @@ class CoreTabsMixin:
                 cb_unit.setCurrentText("box")
             state["batches"] = [b for b in self.db.batches_for(d["id"]) if b["qty_units"] > 0]
             vals = ["— الأقرب انتهاءً أولاً —"] + [
-                "#%d | %s | انتهاء %s | %d وحدة | شراء %s/وحدة"
+                "#%d • %s • انتهاء %s • %d وحدة • شراء %s/وحدة"
                 % (b["id"], b["batch_no"] or "—", b["expiry"] or "بدون تاريخ", b["qty_units"], money(b["buy_price_unit"]))
                 for b in state["batches"]
             ]
