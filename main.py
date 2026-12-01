@@ -105,7 +105,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.74 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.75 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -237,6 +237,13 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         self.update_topbar()
         self.refresh_dashboard()
         self.db.audit(self.username, "login", "role=%s" % self.role)
+
+        # v6.75: حجوزات الدليفري اللي قعدت أكتر من المدة بتتفك عند الفتح
+        try:
+            import delivery as _dlv_start
+            _dlv_start.auto_release_stale(self.db)
+        except Exception:
+            pass
 
         # Background services
         self._update_qtimer = QTimer(self)
