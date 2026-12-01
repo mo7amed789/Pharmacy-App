@@ -382,13 +382,13 @@ class CoreTabsMixin:
             _ld = float(it.get("discount") or 0)
             rows.append((
                 ("⏳ محذوف مؤقتاً — " + d["trade_en"]) if held else d["trade_en"],
-                d.get("trade_ar", ""),
-                unit_label(d, it["pack_level"]),
                 it["qty_display"],
                 ui_theme.price_cell(up),
-                ui_theme.price_cell(_ld),
                 ui_theme.price_cell(up * float(it["qty_display"]) - _ld),
                 "%.1f" % d.get("stock_boxes", 0),
+                unit_label(d, it["pack_level"]),
+                ui_theme.price_cell(_ld),
+                d.get("trade_ar", ""),
             ))
             styles.append((p["muted"], p["row_alt"]) if held else None)
         ui_theme.set_table_rows(self.tree_cart, rows, styles)
@@ -494,11 +494,13 @@ class CoreTabsMixin:
         self.tree_cart = TableWidget()
         ui_theme.configure_table(
             self.tree_cart,
-            ("الدواء", "عربي", "الوحدة", "الكمية",
-             "سعر الوحدة (ج.م)", "خصم السطر (ج.م)", "الإجمالي (ج.م)", "المخزون"),
-            (150, 95, 65, 60,
-             ui_theme.price_column_width(), ui_theme.price_column_width(),
-             ui_theme.price_column_width(), 70),
+            # v6.51: الأعمدة اللي الكاشير لازم يشوفها (الكمية، سعر الوحدة،
+            # الإجمالي) بقت جنب اسم الدواء، فلو المساحة ضاقت بيتقصّ من
+            # الأعمدة الأقل أهمية (عربي، خصم السطر) مش من الأرقام.
+            ("الدواء", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)",
+             "المخزون", "الوحدة", "خصم السطر (ج.م)", "عربي"),
+            (150, 60, ui_theme.price_column_width(), ui_theme.price_column_width(),
+             70, 65, ui_theme.price_column_width(), 95),
             stretch_cols=(0,),
             min_height=96,
         )
