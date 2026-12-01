@@ -468,6 +468,7 @@ class DB:
         self._migrate_step2()
         self._migrate_v6_3()
         self._migrate_roles_branches()
+        self._migrate_v6_41()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1141,6 +1142,270 @@ class DB:
             except Exception:
                 pass
 
+
+    def _migrate_v6_41(self):
+        """v6.41 — master data and invoice money (additive, idempotent).
+
+        New: item_locations (a parent/child place tree: shelf / drawer /
+        box), dosages (the dosage master: Arabic + English name and the
+        dosage values the receipt can print), sales.discount_pct and
+        sales.extra_discount (an invoice discount by percent, plus a
+        separate extra discount, next to the existing fixed discount),
+        and shifts.wallet_total (the e-wallet money that is not in the
+        drawer, next to card_total).
+
+        Nothing here rewrites an existing row: old invoices keep
+        discount_pct = 0 and extra_discount = 0, so every historical
+        total, profit and drawer figure stays exactly what it was."""
+        c = self.conn.cursor()
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS item_locations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            parent_id INTEGER,
+            code TEXT DEFAULT '',
+            name TEXT NOT NULL,
+            sort INTEGER DEFAULT 0,
+            active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS dosages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT DEFAULT '',
+            name_ar TEXT DEFAULT '',
+            name_en TEXT DEFAULT '',
+            values_text TEXT DEFAULT '',
+            created_at TEXT DEFAULT ''
+        );
+        """)
+
+        def _cols(table):
+            return [r[1] for r in self.conn.execute("PRAGMA table_info(%s)" % table).fetchall()]
+
+        for col, decl in (("location_id", "INTEGER"),
+                          ("dosage_id", "INTEGER"),
+                          ("dosage_value", "TEXT DEFAULT ''")):
+            if col not in _cols("drugs"):
+                self.conn.execute("ALTER TABLE drugs ADD COLUMN %s %s" % (col, decl))
+        for col, decl in (("discount_pct", "REAL DEFAULT 0"),
+                          ("extra_discount", "REAL DEFAULT 0")):
+            if col not in _cols("sales"):
+                self.conn.execute("ALTER TABLE sales ADD COLUMN %s %s" % (col, decl))
+        if "wallet_total" not in _cols("shifts"):
+            self.conn.execute("ALTER TABLE shifts ADD COLUMN wallet_total REAL DEFAULT 0")
+        self.conn.commit()
+
+    # ---------- master data: item locations (v6.41) ----------
+    def locations(self, active_only=True):
+        """Every place as a flat list, each row carrying its full path
+        ("رف A / درج 2") and its depth, so a screen can show a tree and
+        the drug form can offer one readable choice."""
+        sql = "SELECT * FROM item_locations"
+        if active_only:
+            sql += " WHERE active=1"
+        rows = [dict(r) for r in self.conn.execute(sql + " ORDER BY sort, name").fetchall()]
+        by_id = {r["id"]: r for r in rows}
+        for r in rows:
+            parts, cur, guard = [], r, 0
+            while cur is not None and guard < 20:
+                parts.append(cur["name"])
+                pid = cur.get("parent_id")
+                cur = by_id.get(pid) if pid else None
+                guard += 1
+            r["path"] = " / ".join(reversed(parts))
+            r["depth"] = len(parts) - 1
+        return rows
+
+    def location_path(self, loc_id):
+        if not loc_id:
+            return ""
+        for r in self.locations(active_only=False):
+            if r["id"] == loc_id:
+                return r["path"]
+        return ""
+
+    def add_location(self, name, parent_id=None, code=""):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("اسم المكان مطلوب")
+        if parent_id:
+            row = self.conn.execute(
+                "SELECT id FROM item_locations WHERE id=?", (parent_id,)).fetchone()
+            if not row:
+                raise ValueError("المكان الأب غير موجود")
+        cur = self.conn.execute(
+            "INSERT INTO item_locations (parent_id, code, name, sort, created_at) VALUES (?,?,?,?,?)",
+            (parent_id or None, (code or "").strip(), name, 0, _now()))
+        self._audit_row(getattr(self, "actor", ""), "add_location", name,
+                        entity="location", entity_id=cur.lastrowid)
+        self.conn.commit()
+        return cur.lastrowid
+
+    def update_location(self, loc_id, name=None, code=None):
+        row = self.conn.execute("SELECT * FROM item_locations WHERE id=?", (loc_id,)).fetchone()
+        if not row:
+            raise ValueError("المكان غير موجود")
+        new_name = (row["name"] if name is None else (name or "").strip())
+        if not new_name:
+            raise ValueError("اسم المكان مطلوب")
+        new_code = row["code"] if code is None else (code or "").strip()
+        self.conn.execute("UPDATE item_locations SET name=?, code=? WHERE id=?",
+                          (new_name, new_code, loc_id))
+        self._audit_row(getattr(self, "actor", ""), "edit_location",
+                        "%s -> %s" % (row["name"], new_name),
+                        entity="location", entity_id=loc_id,
+                        before={"name": row["name"], "code": row["code"]},
+                        after={"name": new_name, "code": new_code})
+        self.conn.commit()
+
+    def delete_location(self, loc_id):
+        """A place is deleted only when it is empty: no sub-places and no
+        drugs in it. Moving stock around is the user's decision, not a
+        side effect of deleting a shelf."""
+        kids = self.conn.execute(
+            "SELECT COUNT(*) n FROM item_locations WHERE parent_id=?", (loc_id,)).fetchone()["n"]
+        if kids:
+            raise ValueError("هذا المكان فيه أماكن فرعية — احذفها أو انقلها أولاً")
+        used = self.conn.execute(
+            "SELECT COUNT(*) n FROM drugs WHERE location_id=?", (loc_id,)).fetchone()["n"]
+        if used:
+            raise ValueError("هذا المكان فيه %d صنف — انقل الأصناف لمكان آخر أولاً" % used)
+        cur = self.conn.execute("DELETE FROM item_locations WHERE id=?", (loc_id,))
+        if cur.rowcount == 0:
+            raise ValueError("المكان غير موجود")
+        self._audit_row(getattr(self, "actor", ""), "delete_location", str(loc_id),
+                        entity="location", entity_id=loc_id)
+        self.conn.commit()
+
+    def location_usage(self):
+        """{location_id: drug count} for the tree screen."""
+        rows = self.conn.execute(
+            "SELECT location_id, COUNT(*) n FROM drugs WHERE location_id IS NOT NULL "
+            "AND active=1 GROUP BY location_id").fetchall()
+        return {r["location_id"]: int(r["n"]) for r in rows}
+
+    def set_drug_location(self, drug_id, loc_id):
+        self.conn.execute("UPDATE drugs SET location_id=? WHERE id=?",
+                          (loc_id or None, drug_id))
+        self._drugs_ver = getattr(self, "_drugs_ver", 0) + 1
+        self._audit_row(getattr(self, "actor", ""), "set_drug_location",
+                        "drug %s -> %s" % (drug_id, loc_id or "-"),
+                        entity="drug", entity_id=drug_id)
+        self.conn.commit()
+
+    # ---------- master data: dosages (v6.41) ----------
+    def dosages(self):
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM dosages ORDER BY name_ar, name_en").fetchall()]
+
+    def dosage_values(self, dosage_id):
+        for d in self.dosages():
+            if d["id"] == dosage_id:
+                return [v for v in (d["values_text"] or "").split("\n") if v.strip()]
+        return []
+
+    def add_dosage(self, code="", name_ar="", name_en="", values_text=""):
+        name_ar = (name_ar or "").strip()
+        name_en = (name_en or "").strip()
+        if not name_ar and not name_en:
+            raise ValueError("اسم الجرعة مطلوب (عربي أو إنجليزي)")
+        cur = self.conn.execute(
+            "INSERT INTO dosages (code, name_ar, name_en, values_text, created_at) VALUES (?,?,?,?,?)",
+            ((code or "").strip(), name_ar, name_en, (values_text or "").strip(), _now()))
+        self._audit_row(getattr(self, "actor", ""), "add_dosage", name_ar or name_en,
+                        entity="dosage", entity_id=cur.lastrowid)
+        self.conn.commit()
+        return cur.lastrowid
+
+    def update_dosage(self, dosage_id, code=None, name_ar=None, name_en=None, values_text=None):
+        row = self.conn.execute("SELECT * FROM dosages WHERE id=?", (dosage_id,)).fetchone()
+        if not row:
+            raise ValueError("الجرعة غير موجودة")
+        vals = (row["code"] if code is None else (code or "").strip(),
+                row["name_ar"] if name_ar is None else (name_ar or "").strip(),
+                row["name_en"] if name_en is None else (name_en or "").strip(),
+                row["values_text"] if values_text is None else (values_text or "").strip())
+        if not vals[1] and not vals[2]:
+            raise ValueError("اسم الجرعة مطلوب (عربي أو إنجليزي)")
+        self.conn.execute(
+            "UPDATE dosages SET code=?, name_ar=?, name_en=?, values_text=? WHERE id=?",
+            vals + (dosage_id,))
+        self._audit_row(getattr(self, "actor", ""), "edit_dosage", str(dosage_id),
+                        entity="dosage", entity_id=dosage_id,
+                        before={"name_ar": row["name_ar"], "name_en": row["name_en"]},
+                        after={"name_ar": vals[1], "name_en": vals[2]})
+        self.conn.commit()
+
+    def delete_dosage(self, dosage_id):
+        used = self.conn.execute(
+            "SELECT COUNT(*) n FROM drugs WHERE dosage_id=?", (dosage_id,)).fetchone()["n"]
+        if used:
+            raise ValueError("هذه الجرعة مستخدمة في %d صنف — غيّرها في الأصناف أولاً" % used)
+        cur = self.conn.execute("DELETE FROM dosages WHERE id=?", (dosage_id,))
+        if cur.rowcount == 0:
+            raise ValueError("الجرعة غير موجودة")
+        self._audit_row(getattr(self, "actor", ""), "delete_dosage", str(dosage_id),
+                        entity="dosage", entity_id=dosage_id)
+        self.conn.commit()
+
+    def _check_master_refs(self, fields):
+        """A drug may only point at a place / dosage that exists."""
+        loc = fields.get("location_id")
+        if loc:
+            if not self.conn.execute("SELECT 1 FROM item_locations WHERE id=?", (loc,)).fetchone():
+                raise ValueError("المكان المختار غير موجود")
+        dos = fields.get("dosage_id")
+        if dos:
+            if not self.conn.execute("SELECT 1 FROM dosages WHERE id=?", (dos,)).fetchone():
+                raise ValueError("الجرعة المختارة غير موجودة")
+
+    def _attach_master_data(self, dicts):
+        """Attach the place path and the dosage label to drug dicts so the
+        screens never have to look them up one row at a time."""
+        if not dicts:
+            return dicts
+        locs = {r["id"]: r["path"] for r in self.locations(active_only=False)}
+        doses = {d["id"]: (d["name_ar"] or d["name_en"]) for d in self.dosages()}
+        for d in dicts:
+            d["location_path"] = locs.get(d.get("location_id"), "")
+            d["dosage_label"] = doses.get(d.get("dosage_id"), "")
+        return dicts
+
+    # ---------- invoice money (v6.41) ----------
+    @staticmethod
+    def _sale_totals(subtotal, discount=0.0, discount_pct=0.0, extra_discount=0.0):
+        """One formula for every sale path: a fixed invoice discount, a
+        percentage of the subtotal, and a separate extra discount. The
+        percentage is taken on the subtotal (before any discount), the
+        three are additive, and the total can never go below zero.
+        Returns (discount, discount_pct, extra_discount, pct_amount, total)."""
+        try:
+            discount = float(discount or 0)
+            discount_pct = float(discount_pct or 0)
+            extra_discount = float(extra_discount or 0)
+        except (TypeError, ValueError):
+            raise ValueError("خصم غير صالح")
+        for value in (discount, discount_pct, extra_discount):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("الخصم لا يمكن أن يكون سالباً")
+        if discount_pct > 100:
+            raise ValueError("نسبة الخصم يجب أن تكون بين 0 و 100%")
+        subtotal = float(subtotal or 0)
+        pct_amount = _round(subtotal * discount_pct / 100.0)
+        total_disc = _round(discount + pct_amount + extra_discount)
+        if total_disc > subtotal + 0.005:
+            raise ValueError("إجمالي الخصم أكبر من المجموع الفرعي")
+        total = _round(max(0.0, subtotal - total_disc))
+        return _round(discount), _round(discount_pct), _round(extra_discount), pct_amount, total
+
+    @staticmethod
+    def sale_discount_total(sale):
+        """Total discount of a sale row (fixed + percent + extra), for
+        receipts and reports that must show one number."""
+        sub = float(sale["subtotal"] or 0)
+        pct = float(sale["discount_pct"] or 0) if "discount_pct" in sale.keys() else 0.0
+        extra = float(sale["extra_discount"] or 0) if "extra_discount" in sale.keys() else 0.0
+        return _round(float(sale["discount"] or 0) + _round(sub * pct / 100.0) + extra)
+
     def _prune_audit_log(self):
         """Keep logs bounded by AGE (the owner's activity history is not cut
         to a row count): activity 2 years, system log 1 year."""
@@ -1594,6 +1859,7 @@ class DB:
         for d in dicts:
             d["stock_units"] = stock.get(d["id"], 0)
             d["stock_boxes"] = round(d["stock_units"] / units_per_box(d), 2)
+        self._attach_master_data(dicts)
         return dicts
 
     def _drug_with_stock(self, d):
@@ -1602,6 +1868,7 @@ class DB:
             (d["id"],)).fetchone()
         d["stock_units"] = int(row["s"])
         d["stock_boxes"] = round(d["stock_units"] / units_per_box(d), 2)
+        self._attach_master_data([d])
         return d
 
     def lookup_barcode(self, code):
@@ -1726,19 +1993,23 @@ class DB:
     @_atomic
     def add_drug(self, fields, _commit=True):
         self._validate_drug_fields(fields)
+        self._check_master_refs(fields)
         c = self.conn.cursor()
         c.execute(
             """INSERT INTO drugs (trade_en, trade_ar, scientific, company, form,
             strength, category, strips_per_box, tablets_per_strip, buy_price,
-            sell_price, min_stock, discount_type, discount_value, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            sell_price, min_stock, discount_type, discount_value, created_at,
+            location_id, dosage_id, dosage_value)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (fields["trade_en"], fields.get("trade_ar", ""), fields.get("scientific", ""),
              fields.get("company", ""), fields.get("form", ""), fields.get("strength", ""),
              fields.get("category", ""), int(fields.get("strips_per_box", 1)),
              int(fields.get("tablets_per_strip", 1)), float(fields.get("buy_price", 0)),
              float(fields.get("sell_price", 0)), int(fields.get("min_stock", 5)),
              (fields.get("discount_type") or "none"),
-             float(fields.get("discount_value") or 0), _now()))
+             float(fields.get("discount_value") or 0), _now(),
+             fields.get("location_id") or None, fields.get("dosage_id") or None,
+             (fields.get("dosage_value") or "").strip()))
         drug_id = c.lastrowid
         self._drugs_ver = getattr(self, "_drugs_ver", 0) + 1
         if fields.get("barcode"):
@@ -1756,23 +2027,27 @@ class DB:
     @_atomic
     def update_drug(self, drug_id, fields, _commit=True):
         self._validate_drug_fields(fields)
+        self._check_master_refs(fields)
         _old = self.conn.execute("SELECT * FROM drugs WHERE id=?", (drug_id,)).fetchone()
         self.conn.execute(
             """UPDATE drugs SET trade_en=?, trade_ar=?, scientific=?, company=?,
             form=?, strength=?, category=?, strips_per_box=?, tablets_per_strip=?,
-            buy_price=?, sell_price=?, min_stock=?, discount_type=?, discount_value=? WHERE id=?""",
+            buy_price=?, sell_price=?, min_stock=?, discount_type=?, discount_value=?,
+            location_id=?, dosage_id=?, dosage_value=? WHERE id=?""",
             (fields["trade_en"], fields.get("trade_ar", ""), fields.get("scientific", ""),
              fields.get("company", ""), fields.get("form", ""), fields.get("strength", ""),
              fields.get("category", ""), int(fields.get("strips_per_box", 1)),
              int(fields.get("tablets_per_strip", 1)), float(fields.get("buy_price", 0)),
              float(fields.get("sell_price", 0)), int(fields.get("min_stock", 5)),
              (fields.get("discount_type") or "none"),
-             float(fields.get("discount_value") or 0), drug_id))
+             float(fields.get("discount_value") or 0),
+             fields.get("location_id") or None, fields.get("dosage_id") or None,
+             (fields.get("dosage_value") or "").strip(), drug_id))
         self._drugs_ver = getattr(self, "_drugs_ver", 0) + 1
         if _commit and _old is not None and not getattr(self, "_cloud_mute", False):
             _watch = ("trade_en", "trade_ar", "scientific", "company", "form", "strength", "category",
                       "strips_per_box", "tablets_per_strip", "buy_price", "sell_price", "min_stock",
-                      "discount_type", "discount_value")
+                      "discount_type", "discount_value", "location_id", "dosage_id", "dosage_value")
             _new = self.conn.execute("SELECT * FROM drugs WHERE id=?", (drug_id,)).fetchone()
             _b = {k: _old[k] for k in _watch if _old[k] != _new[k]}
             _a = {k: _new[k] for k in _b}
@@ -2102,7 +2377,7 @@ class DB:
     @_atomic
     def create_sale(self, cashier, items, discount=0.0, payment_method="cash",
                     customer_id=None, paid=None, shift_id=None, source="pc",
-                    client_ref=""):
+                    client_ref="", discount_pct=0.0, extra_discount=0.0):
         """items: list of dicts {drug, pack_level, qty_display}.
         Returns (sale_id, invoice_no, total, change). Raises ValueError
         on insufficient stock / invalid amounts. All writes are in one
@@ -2115,7 +2390,7 @@ class DB:
         cannot be overpaid; a credit sale with no payment records
         paid=0 (it used to record paid=total while still adding the
         full debt)."""
-        if payment_method not in ("cash", "card", "credit"):
+        if payment_method not in ("cash", "card", "credit", "wallet"):
             raise ValueError("طريقة دفع غير صالحة")
         if client_ref:
             row = self.conn.execute(
@@ -2125,13 +2400,8 @@ class DB:
         c = self.conn.cursor()
         sale_branch = self._wb()
         lines, subtotal = self._validate_sale_lines(items)
-        try:
-            discount = float(discount or 0)
-        except (TypeError, ValueError):
-            raise ValueError("خصم غير صالح")
-        if discount < 0 or discount > subtotal:
-            raise ValueError("الخصم يجب أن يكون بين صفر والمجموع الفرعي")
-        total = _round(max(0.0, subtotal - discount))
+        discount, discount_pct, extra_discount, _pct_amount, total = self._sale_totals(
+            subtotal, discount, discount_pct, extra_discount)
         if paid is None:
             paid = 0.0 if payment_method == "credit" else total
         try:
@@ -2140,9 +2410,9 @@ class DB:
             raise ValueError("مبلغ مدفوع غير صالح")
         if paid < 0:
             raise ValueError("المبلغ المدفوع لا يمكن أن يكون سالباً")
-        if payment_method in ("card", "credit") and paid > total:
+        if payment_method in ("card", "credit", "wallet") and paid > total:
             raise ValueError("المبلغ المدفوع أكبر من الإجمالي")
-        if payment_method in ("cash", "card") and paid < total:
+        if payment_method in ("cash", "card", "wallet") and paid < total:
             raise ValueError("المبلغ المدفوع أقل من الإجمالي")
         if payment_method == "credit":
             self._check_credit(customer_id, total - paid)
@@ -2158,12 +2428,13 @@ class DB:
                 c.execute(
                     """INSERT INTO sales (invoice_no, date, cashier, customer_id, subtotal,
                     discount, total, paid, change_amount, payment_method, status, shift_id, created_at,
-                    source, printed_at, client_ref, branch_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    source, printed_at, client_ref, branch_id, discount_pct, extra_discount)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (invoice_no, _today(), cashier, customer_id, _round(subtotal),
                      _round(discount), total, _round(paid), change,
                      payment_method, "completed", shift_id, _now(),
-                     source or "pc", "", client_ref or "", sale_branch))
+                     source or "pc", "", client_ref or "", sale_branch,
+                     _round(discount_pct), _round(extra_discount)))
                 sale_id = c.lastrowid
                 break
             except sqlite3.IntegrityError:
@@ -2177,6 +2448,8 @@ class DB:
         self._audit_row(cashier, "sale", "%s total %.2f pay=%s" % (invoice_no, total, payment_method),
                         entity="sale", entity_id=sale_id,
                         after={"invoice": invoice_no, "total": total, "discount": _round(discount),
+                               "discount_pct": _round(discount_pct),
+                               "extra_discount": _round(extra_discount),
                                "paid": _round(paid), "payment": payment_method,
                                "customer_id": customer_id, "lines": len(lines), "via": source or "pc"},
                         branch_id=sale_branch, shift_id=shift_id)
@@ -2190,7 +2463,7 @@ class DB:
     def create_sale_from_items(self, cashier, items_spec, discount=0.0,
                                payment_method="cash", customer_id=None,
                                paid=None, shift_id=None, source="mobile",
-                               client_ref=""):
+                               client_ref="", discount_pct=0.0, extra_discount=0.0):
         """Shared by PC POS and the mobile server: items_spec is a list
         of {drug_id, unit, qty} (unit = box/strip/pill). Drugs are
         resolved here, then the SAME create_sale() runs — same FEFO
@@ -2232,7 +2505,8 @@ class DB:
                                 payment_method=payment_method,
                                 customer_id=customer_id, paid=paid,
                                 shift_id=shift_id, source=source,
-                                client_ref=client_ref)
+                                client_ref=client_ref, discount_pct=discount_pct,
+                                extra_discount=extra_discount)
 
     def pending_phone_invoices(self):
         """Phone invoices saved from the phone, not printed yet."""
@@ -2305,7 +2579,8 @@ class DB:
 
     def get_sale_items(self, sale_id):
         rows = self.conn.execute(
-            """SELECT si.*, d.trade_en, d.trade_ar FROM sale_items si
+            """SELECT si.*, d.trade_en, d.trade_ar, d.dosage_value
+            FROM sale_items si
             JOIN drugs d ON d.id=si.drug_id WHERE si.sale_id=?
             ORDER BY si.id""", (sale_id,)).fetchall()
         return [dict(r) for r in rows]
@@ -2454,7 +2729,7 @@ class DB:
         return self._edit_sale_impl(sale_id, user, *a, **k)
 
     def _edit_sale_impl(self, sale_id, user, items, discount=0.0, payment_method=None,
-                  customer_id=None, paid=None):
+                  customer_id=None, paid=None, discount_pct=None, extra_discount=None):
         """Edit a COMPLETED invoice in ONE atomic transaction.
 
         items: list of dicts {drug, pack_level, qty_display} (same
@@ -2486,7 +2761,7 @@ class DB:
         if sale["status"] != "completed":
             raise ValueError("لا يمكن تعديل هذه الفاتورة — حالتها: %s (المُرجعة لا تُعدَّل)" % sale["status"])
         method = payment_method or sale["payment_method"]
-        if method not in ("cash", "card", "credit"):
+        if method not in ("cash", "card", "credit", "wallet"):
             raise ValueError("طريقة دفع غير صالحة")
         if customer_id is None and method == "credit":
             customer_id = sale["customer_id"]
@@ -2495,13 +2770,12 @@ class DB:
         old_lines = c.execute("SELECT * FROM sale_items WHERE sale_id=?", (sale_id,)).fetchall()
         # --- validate the NEW lines first (same rules as create_sale) ---
         lines, subtotal = self._validate_sale_lines(items)
-        try:
-            discount = float(discount or 0)
-        except (TypeError, ValueError):
-            raise ValueError("خصم غير صالح")
-        if discount < 0 or discount > subtotal:
-            raise ValueError("الخصم يجب أن يكون بين صفر والمجموع الفرعي")
-        total = _round(max(0.0, subtotal - discount))
+        # v6.41: an edit that does not name the percent / extra discount
+        # keeps the invoice's own values instead of silently clearing them.
+        _pct = sale["discount_pct"] if discount_pct is None else discount_pct
+        _extra = sale["extra_discount"] if extra_discount is None else extra_discount
+        discount, discount_pct, extra_discount, _pct_amount, total = self._sale_totals(
+            subtotal, discount, _pct, _extra)
         if paid is None:
             paid = 0.0 if method == "credit" else total
         try:
@@ -2510,9 +2784,9 @@ class DB:
             raise ValueError("مبلغ مدفوع غير صالح")
         if paid < 0:
             raise ValueError("المبلغ المدفوع لا يمكن أن يكون سالباً")
-        if method in ("card", "credit") and paid > total:
+        if method in ("card", "credit", "wallet") and paid > total:
             raise ValueError("المبلغ المدفوع أكبر من الإجمالي")
-        if method in ("cash", "card") and paid < total:
+        if method in ("cash", "card", "wallet") and paid < total:
             raise ValueError("المبلغ المدفوع أقل من الإجمالي")
         if method == "credit":
             self._check_credit(customer_id, total - paid,
@@ -2548,10 +2822,12 @@ class DB:
             c.execute("UPDATE customers SET balance=balance+? WHERE id=?",
                       (_round(total - paid), customer_id))
         c.execute(
-            """UPDATE sales SET subtotal=?, discount=?, total=?, paid=?,
+            """UPDATE sales SET subtotal=?, discount=?, discount_pct=?,
+            extra_discount=?, total=?, paid=?,
             change_amount=?, payment_method=?, customer_id=?,
             edited_at=?, edited_by=?, printed_at='' WHERE id=?""",
-            (_round(subtotal), _round(discount), total, _round(paid), change,
+            (_round(subtotal), _round(discount), _round(discount_pct),
+             _round(extra_discount), total, _round(paid), change,
              method, customer_id, _now(), user or "", sale_id))
         # v5.8: name the lines that were fully deleted / had their
         # quantity reduced, so the audit trail says exactly what the
@@ -3128,6 +3404,7 @@ class DB:
             (shift_id,)).fetchall()
         cash_collected = 0.0
         card_total = 0.0
+        wallet_total = 0.0
         credit_unpaid = 0.0
         for s_ in sales:
             m = s_["payment_method"]
@@ -3136,9 +3413,12 @@ class DB:
                 and int(s_["ret_shift"]) != int(shift_id))
             if m == "cash":
                 cash_collected += float(s_["paid"] or 0) - float(s_["change_amount"] or 0)
-            elif m == "card":
+            elif m in ("card", "wallet"):
                 if s_["status"] == "completed" or returned_elsewhere:
-                    card_total += float(s_["total"] or 0)
+                    if m == "card":
+                        card_total += float(s_["total"] or 0)
+                    else:
+                        wallet_total += float(s_["total"] or 0)
             elif m == "credit":
                 cash_collected += float(s_["paid"] or 0)
                 if s_["status"] == "completed" or returned_elsewhere:
@@ -3169,6 +3449,7 @@ class DB:
                 "opening_float": _round(float(row["opening_float"] or 0)),
                 "cash_collected": _round(cash_collected),
                 "card_total": _round(card_total),
+                "wallet_total": _round(wallet_total),
                 "credit_unpaid": _round(credit_unpaid),
                 "expenses": _round(float(expenses or 0)),
                 "expected_cash": expected,
@@ -3228,9 +3509,10 @@ class DB:
         summ = self.shift_summary(shift_id)
         cur = self.conn.execute(
             """UPDATE shifts SET closed_at=?, cash_total=?, card_total=?,
-            credit_total=?, expected_cash=?, counted_cash=?, difference=?,
+            wallet_total=?, credit_total=?, expected_cash=?, counted_cash=?, difference=?,
             status='closed' WHERE id=? AND status='open'""",
-            (_now(), counted_cash, summ["card_total"], summ["credit_unpaid"],
+            (_now(), counted_cash, summ["card_total"], summ.get("wallet_total", 0.0),
+             summ["credit_unpaid"],
              summ["expected_cash"], counted_cash,
              _round(counted_cash - summ["expected_cash"]), shift_id))
         if cur.rowcount == 0:
@@ -3304,7 +3586,8 @@ class DB:
             """SELECT COUNT(*) n, COALESCE(SUM(total),0) total,
             COALESCE(SUM(CASE WHEN payment_method='cash' THEN total ELSE 0 END),0) cash,
             COALESCE(SUM(CASE WHEN payment_method='card' THEN total ELSE 0 END),0) card,
-            COALESCE(SUM(CASE WHEN payment_method='credit' THEN total ELSE 0 END),0) credit
+            COALESCE(SUM(CASE WHEN payment_method='credit' THEN total ELSE 0 END),0) credit,
+            COALESCE(SUM(CASE WHEN payment_method='wallet' THEN total ELSE 0 END),0) wallet
             FROM sales WHERE date=? AND status='completed'""" + self._ssql(), (day,)).fetchone()
         # v5.7: profit used to ignore discounts — a 10 EGP discount
         # overstated profit by exactly 10 EGP.
@@ -3313,9 +3596,13 @@ class DB:
             FROM sale_items si JOIN sales s ON s.id=si.sale_id
             WHERE s.date=? AND s.status='completed'""" + self._ssql("s."), (day,)).fetchone()
         disc = self.conn.execute(
-            "SELECT COALESCE(SUM(discount),0) d FROM sales WHERE date=? AND status='completed'" + self._ssql(),
+            """SELECT COALESCE(SUM(discount),0) d,
+            COALESCE(SUM(extra_discount),0) x,
+            COALESCE(SUM(ROUND(subtotal*discount_pct/100.0,2)),0) p
+            FROM sales WHERE date=? AND status='completed'""" + self._ssql(),
             (day,)).fetchone()
-        profit_p = _round(float(profit["p"] or 0) - float(disc["d"] or 0))
+        profit_p = _round(float(profit["p"] or 0) - float(disc["d"] or 0)
+                          - float(disc["x"] or 0) - float(disc["p"] or 0))
         exp = self.conn.execute(
             "SELECT COALESCE(SUM(amount),0) e FROM expenses WHERE date=?" + self._esql(), (day,)).fetchone()
         # STEP2 (2C): purchase returns for the day (stock sent back to suppliers).
@@ -3324,7 +3611,8 @@ class DB:
             WHERE date(returned_at)=?""", (day,)).fetchone()
         return {"date": day, "count": sales["n"], "total": _round(sales["total"]),
                 "cash": _round(sales["cash"]), "card": _round(sales["card"]),
-                "credit": _round(sales["credit"]), "profit": profit_p,
+                "credit": _round(sales["credit"]), "wallet": _round(sales["wallet"]),
+                "profit": profit_p,
                 "expenses": _round(exp["e"]),
                 "net_profit": _round(profit_p - exp["e"]),
                 "purchase_returns_count": int(pr["n"] or 0),
