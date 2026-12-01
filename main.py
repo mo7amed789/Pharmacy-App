@@ -43,6 +43,7 @@ from ui_login import LoginWindow, force_password_change_dialog
 from ui_tabs_core import CoreTabsMixin
 from ui_tabs_ops import OpsTabsMixin
 from ui_tabs_system import SystemTabsMixin
+from ui_master_data import MasterDataMixin
 import ui_theme
 
 try:
@@ -51,7 +52,7 @@ except Exception:
     receipt_printer = None
 
 
-class App(CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
+class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
     """Main FluentWindow application shell combining all pharmacy tabs."""
 
     _ui_signal = Signal(object)
