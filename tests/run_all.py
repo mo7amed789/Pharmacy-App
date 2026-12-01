@@ -94,7 +94,9 @@ def main():
                  "test_security_v683.py",
                  "test_updater_v683.py",
                  "test_errors_v683.py",
-                 "test_web_v684.py"):
+                 "test_web_v684.py",
+                 "test_suggest_v686.py",
+                 "test_security_v687.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
