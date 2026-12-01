@@ -199,7 +199,7 @@ class CoreTabsMixin:
         be_lay.setContentsMargins(14, 12, 14, 12)
         be_lay.addWidget(StrongBodyLabel("⚡ الأكثر مبيعاً اليوم"))
         self.tree_dash_best = TableWidget()
-        ui_theme.configure_table(self.tree_dash_best, ("الدواء", "الكمية", "الإجمالي"), (320, 140, 180), stretch_cols=(0,), min_height=200)
+        ui_theme.configure_table(self.tree_dash_best, ("الصنف", "الكمية", "الإجمالي"), (320, 140, 180), stretch_cols=(0,), min_height=200)
         be_lay.addWidget(self.tree_dash_best)
 
         self._layout_dashboard_bottom()
@@ -443,7 +443,7 @@ class CoreTabsMixin:
         search_row.setSpacing(8)
         search_row.addWidget(BodyLabel("بحث بالاسم / المادة الفعالة:"))
         self.e_search = SearchLineEdit()
-        self.e_search.setPlaceholderText("اكتب اسم الدواء أو المادة الفعالة...")
+        self.e_search.setPlaceholderText("اكتب اسم الصنف أو المادة الفعالة...")
         self.e_search.setMinimumWidth(150)
         self.e_search.textChanged.connect(lambda _t: self._debounce("pos_search", 120, self.pos_search_refresh))
         self.e_search.returnPressed.connect(self.pos_search_enter)
@@ -501,7 +501,7 @@ class CoreTabsMixin:
             # v6.51: الأعمدة اللي الكاشير لازم يشوفها (الكمية، سعر الوحدة،
             # الإجمالي) بقت جنب اسم الدواء، فلو المساحة ضاقت بيتقصّ من
             # الأعمدة الأقل أهمية (عربي، خصم السطر) مش من الأرقام.
-            ("الدواء", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)",
+            ("الصنف", "الكمية", "سعر الوحدة (ج.م)", "الإجمالي (ج.م)",
              "المخزون", "الوحدة", "خصم السطر (ج.م)", "عربي"),
             (150, 60, ui_theme.price_column_width(), ui_theme.price_column_width(),
              70, 65, ui_theme.price_column_width(), 95),
@@ -751,7 +751,7 @@ class CoreTabsMixin:
     def pos_add_selected(self, drug=None):
         drug = drug or self.list_search.selected_drug()
         if not drug:
-            messagebox.showinfo("تنبيه", "اختر دواء من نتائج البحث أولاً", parent=self)
+            messagebox.showinfo("تنبيه", "اختر صنفاً من نتائج البحث أولاً", parent=self)
             return
         self.pos_add_drug(drug, self._pos_unit, safe_int(self.e_qty.text(), 1))
         self.e_barcode.setFocus()
@@ -1081,7 +1081,7 @@ class CoreTabsMixin:
         lay.addWidget(lbl2)
 
         e = SearchLineEdit()
-        e.setPlaceholderText("ابحث عن الدواء للربط به...")
+        e.setPlaceholderText("ابحث عن الصنف للربط به...")
         lay.addWidget(e)
 
         lb = self.make_drug_search_tree(min_height=200)
@@ -1097,17 +1097,17 @@ class CoreTabsMixin:
         def link():
             drug = lb.selected_drug()
             if not drug:
-                messagebox.showinfo("تنبيه", "اختر دواء أولاً", parent=win)
+                messagebox.showinfo("تنبيه", "اختر صنفاً أولاً", parent=win)
                 return
             self.db.link_barcode(code, drug["id"])
             self.db.audit(self.username, "link_barcode", "%s -> drug %s" % (code, drug["id"]))
-            messagebox.showinfo("تم", "تم ربط الباركود بالدواء", parent=win)
+            messagebox.showinfo("تم", "تم ربط الباركود بالصنف", parent=win)
             win.accept()
             self.pos_add_drug(drug, "box", 1)
             self.e_barcode.setFocus()
 
         btns = QHBoxLayout()
-        b_link = PrimaryPushButton("ربط الباركود بالدواء المحدد")
+        b_link = PrimaryPushButton("ربط الباركود بالصنف المحدد")
         b_link.clicked.connect(link)
         b_new = PushButton("إضافة دواء جديد بهذا الباركود")
         b_new.clicked.connect(lambda: (win.accept(), self.drug_dialog(prefill_barcode=code)))
@@ -1166,7 +1166,7 @@ class CoreTabsMixin:
         tab.addWidget(top_card)
 
         self.tree_inv = TableWidget()
-        cols = ("#", "الدواء", "عربي", "المادة الفعالة", "التركيز", "الشكل", "خصم الدواء",
+        cols = ("#", "الصنف", "عربي", "المادة الفعالة", "التركيز", "الشكل", "خصم الدواء",
                 "المخزون (علبة)", "الحد الأدنى", "سعر الشراء (ج.م)", "سعر البيع (ج.م)", "باركود",
                 "المكان")
         widths = (45, 160, 115, 120, 80, 80, 85, 95, 85,
@@ -1180,7 +1180,7 @@ class CoreTabsMixin:
         btns = QHBoxLayout()
         btns.setSpacing(8)
         for text, fn in [
-            ("عرض التشغيلات / الصلاحية للدواء المحدد", self.show_batches),
+            ("عرض التشغيلات / الصلاحية للصنف المحدد", self.show_batches),
             ("جرد / تعديل كمية (بموافقة المدير)", self.adjust_stock_dialog),
             ("تصدير الأدوية CSV", self.export_drugs),
         ]:
@@ -1259,7 +1259,7 @@ class CoreTabsMixin:
     def _selected_inv_drug(self):
         idx = ui_theme.selected_row_index(self.tree_inv)
         if idx is None or idx >= len(self.inv_rows):
-            messagebox.showinfo("تنبيه", "اختر دواء من القائمة أولاً", parent=self)
+            messagebox.showinfo("تنبيه", "اختر صنفاً من القائمة أولاً", parent=self)
             return None
         return self.inv_rows[idx]
 
@@ -1271,7 +1271,7 @@ class CoreTabsMixin:
     def barcode_label_dialog_for(self, drug_id):
         drug = self.db.get_drug(drug_id)
         if not drug:
-            messagebox.showerror("خطأ", "الدواء غير موجود", parent=self)
+            messagebox.showerror("خطأ", "الصنف غير موجود", parent=self)
             return
         was_auto = not self.db.drug_barcode(drug_id)
         try:
@@ -1735,7 +1735,7 @@ class CoreTabsMixin:
         if not path:
             return
         n = self.db.export_drugs_csv(path)
-        messagebox.showinfo("تم", "تم تصدير %d دواء إلى:\n%s" % (n, path), parent=self)
+        messagebox.showinfo("تم", "تم تصدير %d صنف إلى:\n%s" % (n, path), parent=self)
 
     # =========================================================================
     # Purchases & Suppliers (Tab 3)
@@ -1811,11 +1811,11 @@ class CoreTabsMixin:
         mid = QVBoxLayout(mid_card)
         mid.setContentsMargins(12, 12, 12, 12)
         mid.setSpacing(8)
-        mid.addWidget(StrongBodyLabel("ابحث عن دواء لإضافته للفاتورة:"))
+        mid.addWidget(StrongBodyLabel("ابحث عن صنف لإضافته للفاتورة:"))
 
         srow = QHBoxLayout()
         self.e_pur_search = SearchLineEdit()
-        self.e_pur_search.setPlaceholderText("بحث عن دواء...")
+        self.e_pur_search.setPlaceholderText("بحث عن صنف...")
         self.e_pur_search.textChanged.connect(lambda _t: self._debounce("pur_search", 120, self.pur_search_refresh))
         self.e_pur_search.returnPressed.connect(self.pur_search_refresh)
         srow.addWidget(self.e_pur_search, 1)
@@ -1851,7 +1851,7 @@ class CoreTabsMixin:
         mid.addWidget(b_add_ln, 0, Qt.AlignLeft)
 
         self.tree_pur = TableWidget()
-        ui_theme.configure_table(self.tree_pur, ("الدواء", "عدد العلب", "سعر الشراء", "الإجمالي"), (300, 110, 140, 150), stretch_cols=(0,), min_height=200)
+        ui_theme.configure_table(self.tree_pur, ("الصنف", "عدد العلب", "سعر الشراء", "الإجمالي"), (300, 110, 140, 150), stretch_cols=(0,), min_height=200)
         self.tree_pur.cellDoubleClicked.connect(lambda _r, _c: self.pur_edit_line())
         mid.addWidget(self.tree_pur, 1)
 
@@ -1943,7 +1943,7 @@ class CoreTabsMixin:
     def pur_add_line(self):
         d = self.list_pur.selected_drug()
         if not d:
-            messagebox.showinfo("تنبيه", "اختر دواء أولاً", parent=self)
+            messagebox.showinfo("تنبيه", "اختر صنفاً أولاً", parent=self)
             return
         qty, buy, sell, expiry, err = self.pur_validate_line(
             self.e_pur_qty.text(), self.e_pur_buy.text(), self.e_pur_sell.text(), self.e_pur_exp.text()
@@ -1964,7 +1964,7 @@ class CoreTabsMixin:
                 self.pur_refresh_table()
                 messagebox.showinfo(
                     "تم الدمج",
-                    "الدواء موجود بالفعل في الفاتورة بنفس التشغيلة والأسعار — تمت إضافة الكمية للسطر الموجود (أصبح %s علبة)."
+                    "الصنف موجود بالفعل في الفاتورة بنفس التشغيلة والأسعار — تمت إضافة الكمية للسطر الموجود (أصبح %s علبة)."
                     % line["qty_boxes"],
                     parent=self,
                 )
@@ -2130,7 +2130,7 @@ class CoreTabsMixin:
                 cb_sup.setCurrentIndex(idx)
         lay.addWidget(cb_sup)
 
-        lay.addWidget(CaptionLabel("ابحث عن الدواء:"))
+        lay.addWidget(CaptionLabel("ابحث عن الصنف:"))
         e_search = SearchLineEdit()
         lay.addWidget(e_search)
         lst = self.make_drug_search_tree(min_height=180)
@@ -2193,7 +2193,7 @@ class CoreTabsMixin:
         def do_save():
             d = lst.selected_drug()
             if not d:
-                messagebox.showinfo("تنبيه", "اختر الدواء أولاً", parent=win)
+                messagebox.showinfo("تنبيه", "اختر الصنف أولاً", parent=win)
                 return
             name = cb_sup.currentText().strip()
             sup = next((s for s in sups if s["name"] == name), None)
