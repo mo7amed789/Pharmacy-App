@@ -709,6 +709,57 @@ class DB:
             total REAL DEFAULT 0, reason TEXT DEFAULT '',
             returned_at TEXT DEFAULT '', cashier TEXT DEFAULT ''
         );
+        -- v6.69 (الدليفري): جداول جديدة بالكامل. مفيش جدول قديم اتغير،
+        -- ومفيش أي صف قديم اتمسح. الطلبية بتتسجل بمين دخلها ومين حضرها
+        -- ومين سلمها، وكل واحد بوقته.
+        CREATE TABLE IF NOT EXISTS delivery_drivers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            full_name TEXT NOT NULL, alias TEXT DEFAULT '',
+            phone TEXT DEFAULT '', code TEXT DEFAULT '',
+            cash_float REAL DEFAULT 0, active INTEGER DEFAULT 1,
+            notes TEXT DEFAULT '', created_at TEXT DEFAULT '',
+            code_changed_at TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS delivery_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_no TEXT DEFAULT '', date TEXT DEFAULT '',
+            customer_id INTEGER, customer_name TEXT DEFAULT '',
+            phone TEXT DEFAULT '', address TEXT DEFAULT '',
+            area TEXT DEFAULT '', status TEXT DEFAULT 'new',
+            entered_by TEXT DEFAULT '', entered_at TEXT DEFAULT '',
+            prepared_by TEXT DEFAULT '', prepared_at TEXT DEFAULT '',
+            driver_id INTEGER, picked_at TEXT DEFAULT '',
+            delivered_at TEXT DEFAULT '', delivery_fee REAL DEFAULT 0,
+            payment_mode TEXT DEFAULT 'cod', subtotal REAL DEFAULT 0,
+            total REAL DEFAULT 0, sale_id INTEGER, shift_id INTEGER,
+            deliver_shift_id INTEGER,
+            notes TEXT DEFAULT '', branch_id INTEGER,
+            created_at TEXT DEFAULT '',
+            FOREIGN KEY(customer_id) REFERENCES customers(id)
+        );
+        CREATE TABLE IF NOT EXISTS delivery_order_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL, drug_id INTEGER,
+            batch_id INTEGER, pack_level TEXT DEFAULT 'box',
+            qty_display REAL DEFAULT 0, qty_units INTEGER DEFAULT 0,
+            unit_price REAL DEFAULT 0, line_total REAL DEFAULT 0,
+            free_text TEXT DEFAULT '',
+            FOREIGN KEY(order_id) REFERENCES delivery_orders(id)
+        );
+        CREATE TABLE IF NOT EXISTS delivery_cash (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            driver_id INTEGER NOT NULL, shift_id INTEGER,
+            collected_cash REAL DEFAULT 0, float_returned REAL DEFAULT 0,
+            counted_cash REAL DEFAULT 0, difference REAL DEFAULT 0,
+            counted_by TEXT DEFAULT '', counted_at TEXT DEFAULT '',
+            note TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS delivery_pickup_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER, driver_id INTEGER,
+            ok INTEGER DEFAULT 0, reason TEXT DEFAULT '',
+            ip TEXT DEFAULT '', created_at TEXT DEFAULT ''
+        );
         -- v2: optional forecast cache. Recompute-on-demand is the source of
         -- truth; this table only avoids recomputing for 60 drugs on every
         -- tab switch. Safe to delete at any time — it is rebuilt on demand.
