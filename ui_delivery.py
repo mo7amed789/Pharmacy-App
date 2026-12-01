@@ -50,9 +50,15 @@ class DeliveryTabsMixin:
         b_new = PrimaryPushButton("➕ طلب جديد")
         b_new.clicked.connect(self.dlv_new_order)
         top.addWidget(b_new)
+        b_prep = PushButton("✅ تم التحضير")
+        b_prep.clicked.connect(self.dlv_mark_prepared)
+        top.addWidget(b_prep)
         b_slip = PushButton("🖨️ إيصال الطلبية")
         b_slip.clicked.connect(self.dlv_print_selected)
         top.addWidget(b_slip)
+        b_detail = PushButton("👁 تفاصيل الطلبية")
+        b_detail.clicked.connect(self.dlv_order_detail)
+        top.addWidget(b_detail)
         b_ref = PushButton("🔄 تحديث")
         b_ref.clicked.connect(self.dlv_refresh)
         top.addWidget(b_ref)
@@ -65,8 +71,8 @@ class DeliveryTabsMixin:
         ui_theme.configure_table(
             self.tree_dlv,
             ("رقم الطلبية", "الوقت", "العميل", "الهاتف", "المنطقة", "الحالة",
-             "السواق", "الإجمالي"),
-            (205, 95, 140, 140, 105, 110, 115, 118),
+             "حضّرها", "السواق", "الإجمالي"),
+            (195, 90, 120, 130, 95, 100, 110, 105, 105),
             stretch_cols=(2,), min_height=260)
         tab.addWidget(self.tree_dlv, 1)
 
@@ -184,6 +190,7 @@ class DeliveryTabsMixin:
                 o["phone"] or "",
                 o["area"] or "",
                 delivery.AR_STATUS.get(o["status"], o["status"]),
+                o["prepared_by"] or "",
                 drv_names.get(o["driver_id"], ""),
                 money(o["total"]),
             ))
@@ -503,3 +510,83 @@ class DeliveryTabsMixin:
             self._dlv_info(msg, title="تم")
         else:
             self._dlv_info(msg, title="الطباعة")
+
+    # ------------------------------------------------------------ التحضير والتتبّع
+    def _dlv_selected_order(self):
+        idx = ui_theme.selected_row_index(self.tree_dlv)
+        st = self.cb_dlv_status.currentData() if hasattr(self, "cb_dlv_status") else ""
+        rows = delivery.list_orders(self.db, status=st or None)
+        if idx is None or idx >= len(rows):
+            self._dlv_info("اختار طلبية من الجدول الأول.")
+            return None
+        return rows[idx]
+
+    def dlv_mark_prepared(self):
+        """مين حضّر الطلبية — لازم يوزر مسجل دخول، والاسم بيتسجل مع الساعة."""
+        o = self._dlv_selected_order()
+        if not o:
+            return
+        user = (getattr(self, "username", "") or "").strip()
+        if not user:
+            self._dlv_err("مفيش مستخدم مسجل دخول — سجّل دخول الأول عشان اسم اللي حضّر يتسجل.")
+            return
+        if o["status"] not in ("new", "preparing"):
+            self._dlv_info("الطلبية دي حالتها «%s» — مش محتاجة تحضير."
+                           % delivery.AR_STATUS.get(o["status"], o["status"]))
+            return
+        try:
+            delivery.mark_prepared(self.db, o["id"], user)
+        except ValueError as e:
+            self._dlv_err(str(e))
+            return
+        self.dlv_refresh()
+        self._dlv_info("الطلبية %s اتسجلت باسم %s.\nجاهزة لاستلام السواق." % (o["order_no"], user),
+                       title="تم التحضير")
+
+    def dlv_order_detail(self):
+        """تفاصيل الطلبية: الأصناف + تتبّع التلاتة (مين دخل، مين حضّر، مين استلم)."""
+        o = self._dlv_selected_order()
+        if not o:
+            return
+        items = delivery.order_items(self.db, o["id"])
+        d = delivery.get_driver(self.db, o["driver_id"]) if o.get("driver_id") else None
+        lines = [
+            "الطلبية: %s" % o["order_no"],
+            "الحالة: %s" % delivery.AR_STATUS.get(o["status"], o["status"]),
+            "",
+            "— التتبّع —",
+            "دخلها: %s — %s" % (o["entered_by"] or "—", o["entered_at"] or "—"),
+            "حضّرها: %s — %s" % (o["prepared_by"] or "—", o["prepared_at"] or "—"),
+            "استلمها: %s — %s" % (delivery.display_name(d) if d else "—",
+                                  o["picked_at"] or "—"),
+        ]
+        if o.get("delivered_at"):
+            lines.append("اتسلّمت: %s" % o["delivered_at"])
+        lines += ["", "— العميل —",
+                  "الاسم: %s" % (o["customer_name"] or "—"),
+                  "التليفون: %s" % (o["phone"] or "—"),
+                  "المنطقة: %s" % (o["area"] or "—"),
+                  "العنوان: %s" % (o["address"] or "—"),
+                  "", "— الأصناف —"]
+        total = 0.0
+        for it in items:
+            qty = it.get("qty_display") or it.get("qty_units") or 1
+            price = float(it.get("unit_price") or 0)
+            lt = float(it.get("line_total") or 0)
+            total += lt
+            name = it.get("name") or it.get("free_text") or ""
+            if not name and it.get("drug_id"):
+                r = self.db.conn.execute("SELECT trade_ar, trade_en FROM drugs WHERE id=?",
+                                         (it["drug_id"],)).fetchone()
+                name = (r["trade_ar"] or r["trade_en"]) if r else ""
+            lines.append("- %s | %s × %.2f = %.2f" % (name, qty, price, lt))
+        lines.append("")
+        lines.append("الإجمالي: %.2f ج.م" % (total or float(o["total"] or 0)))
+        fee = delivery.fee_line(o)
+        if fee > 0:
+            lines.append("رسوم التوصيل: %.2f ج.م" % fee)
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("تفاصيل الطلبية")
+        box.setText("\n".join(lines))
+        box.exec()
