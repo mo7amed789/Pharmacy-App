@@ -23,7 +23,8 @@ def build_licence_card(db, base=None):
     lay = QVBoxLayout(card)
     lay.setContentsMargins(14, 12, 14, 12)
     lay.setSpacing(6)
-    lay.addWidget(StrongBodyLabel("🔑 الترخيص"))
+    # v6.95: من غير إيموجي — الإيموجي كان بيطلع مربع فاضي في بعض الخطوط.
+    lay.addWidget(StrongBodyLabel("الترخيص"))
     state_lbl = CaptionLabel("")
     state_lbl.setWordWrap(True)
     info_lbl = CaptionLabel("")

@@ -1645,6 +1645,8 @@ class DB:
         return ""
 
     def add_location(self, name, parent_id=None, code=""):
+        # v6.95: أماكن الأصناف صلاحية مدير في الشاشة — الحماية هنا كمان.
+        self._guard_admin()
         name = (name or "").strip()
         if not name:
             raise ValueError("اسم المكان مطلوب")
@@ -1682,6 +1684,8 @@ class DB:
         """A place is deleted only when it is empty: no sub-places and no
         drugs in it. Moving stock around is the user's decision, not a
         side effect of deleting a shelf."""
+        # v6.95: أماكن الأصناف صلاحية مدير في الشاشة — الحماية هنا كمان.
+        self._guard_admin()
         kids = self.conn.execute(
             "SELECT COUNT(*) n FROM item_locations WHERE parent_id=?", (loc_id,)).fetchone()["n"]
         if kids:
@@ -1705,6 +1709,8 @@ class DB:
         return {r["location_id"]: int(r["n"]) for r in rows}
 
     def set_drug_location(self, drug_id, loc_id):
+        # v6.95: أماكن الأصناف صلاحية مدير في الشاشة — الحماية هنا كمان.
+        self._guard_admin()
         self.conn.execute("UPDATE drugs SET location_id=? WHERE id=?",
                           (loc_id or None, drug_id))
         self._drugs_ver = getattr(self, "_drugs_ver", 0) + 1
@@ -1725,6 +1731,8 @@ class DB:
         return []
 
     def add_dosage(self, code="", name_ar="", name_en="", values_text=""):
+        # v6.95: الجرعات صلاحية مدير في الشاشة — الحماية هنا كمان.
+        self._guard_admin()
         name_ar = (name_ar or "").strip()
         name_en = (name_en or "").strip()
         if not name_ar and not name_en:
@@ -1757,6 +1765,8 @@ class DB:
         self.conn.commit()
 
     def delete_dosage(self, dosage_id):
+        # v6.95: الجرعات صلاحية مدير في الشاشة — الحماية هنا كمان.
+        self._guard_admin()
         used = self.conn.execute(
             "SELECT COUNT(*) n FROM drugs WHERE dosage_id=?", (dosage_id,)).fetchone()["n"]
         if used:

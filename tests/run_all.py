@@ -103,7 +103,8 @@ def main():
                  "test_licence_v691.py",
                  "test_licence_v692.py",
                  "test_licence_v693.py",
-                 "test_security_v694.py"):
+                 "test_security_v694.py",
+                 "test_security_v695.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
