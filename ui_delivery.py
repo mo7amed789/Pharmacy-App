@@ -185,6 +185,11 @@ class DeliveryTabsMixin:
     def dlv_refresh(self):
         if not hasattr(self, "tree_dlv"):
             return
+        try:
+            # v6.75: أي حجز قعد أكتر من المدة المحددة بيتفك لوحده (وبيتسجل في اللوج)
+            delivery.auto_release_stale(self.db)
+        except Exception:
+            pass
         st = self.cb_dlv_status.currentData() if hasattr(self, "cb_dlv_status") else ""
         rows = delivery.list_orders(self.db, status=st or None)
         drv_names = {d["id"]: delivery.display_name(d)
