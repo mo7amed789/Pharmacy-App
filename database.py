@@ -1548,6 +1548,8 @@ class DB:
     def add_drug_unit(self, drug_id, name, factor, sell_price):
         """Add one of the drug's own sale units. factor = how many smallest
         units this unit holds (a box of 20 tablets -> 20)."""
+        # v6.94: أسعار الوحدات للمدير بس — نفس قاعدة أسعار الأصناف.
+        self._guard_admin()
         if not self.get_drug(drug_id):
             raise ValueError("الدواء غير موجود")
         name, factor, sell_price = self._unit_inputs(name, factor, sell_price)
@@ -1569,6 +1571,8 @@ class DB:
         return uid
 
     def update_drug_unit(self, unit_id, name=None, factor=None, sell_price=None):
+        # v6.94: تغيير سعر وحدة = تغيير سعر بيع — للمدير بس.
+        self._guard_admin()
         row = self.conn.execute("SELECT * FROM drug_units WHERE id=?", (unit_id,)).fetchone()
         if not row:
             raise ValueError("الوحدة غير موجودة")
@@ -1597,6 +1601,8 @@ class DB:
     def delete_drug_unit(self, unit_id):
         """Delete one of the drug's own units. Invoices already sold keep
         their own unit_label, so old receipts never change."""
+        # v6.94: حذف وحدة بيغيّر أسعار البيع المتاحة — للمدير بس.
+        self._guard_admin()
         row = self.conn.execute("SELECT * FROM drug_units WHERE id=?", (unit_id,)).fetchone()
         if not row:
             raise ValueError("الوحدة غير موجودة")
@@ -2685,6 +2691,9 @@ class DB:
 
     @_atomic
     def adjust_stock(self, drug_id, qty_units_delta, reason, user, batch_no="", expiry=""):
+        # v6.94: تعديل المخزون للمدير بس — الحماية في طبقة البيانات
+        # (كانت في الشاشة بس، فكاشير فاتح Python console كان يقدر يناديها).
+        self._guard_admin()
         c = self.conn.cursor()
         if qty_units_delta > 0:
             # v5.7: a positive adjustment no longer invents expiry
