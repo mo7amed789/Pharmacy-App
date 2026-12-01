@@ -41,6 +41,7 @@ SET_SEEN_MAX = "licence_seen_max"
 SET_KEY = "licence_key"
 SET_PHARMACY = "licence_pharmacy"
 SET_END = "licence_end"
+SET_ENFORCE = "licence_enforce"
 
 
 # ---------------------------------------------------------------- المفتاح
@@ -232,8 +233,10 @@ def status(db=None, now=None, text=None, base=None, pubkey_hex=None):
     out = {"state": "none", "days_left": None, "pharmacy": "", "start": "",
            "end": "", "message": ""}
     raw = text
-    if raw is None and base:
-        raw = load_key(base)
+    if raw is None:
+        # v6.93: كان بيقرا المفتاح من المجلد اللي بيتبعت بس؛ الكارت بينادي
+        # من غير base فكان بيرجع للتجربة حتى بعد حفظ مفتاح سليم.
+        raw = load_key(base_for(db, base))
     if raw is None and db is not None:
         raw = _get(db, SET_KEY, "")
     payload = None
@@ -308,7 +311,7 @@ def apply_key(db, text, base=None, pubkey_hex=None, allow_plain_fallback=False):
     مفيش أي حجب هنا — الحفظ بس.
     """
     payload = verify(text, pubkey_hex)
-    base = base or default_base()
+    base = base_for(db, base)
     save_key(base, text, allow_plain_fallback=allow_plain_fallback)
     _set(db, SET_PHARMACY, payload.get("pharmacy", ""))
     _set(db, SET_END, payload.get("end", ""))
@@ -320,3 +323,75 @@ def apply_key(db, text, base=None, pubkey_hex=None, allow_plain_fallback=False):
     except Exception:
         pass
     return payload
+
+# ---------------------------------------------------------------- الحجب (v6.93)
+def base_for(db, base=None):
+    """مجلد البرنامج اللي فيه قاعدة البيانات والمفتاح — مش مجلد الكود."""
+    if base:
+        return base
+    p = getattr(db, "path", "") if db is not None else ""
+    if p:
+        return os.path.dirname(os.path.abspath(p))
+    return default_base()
+
+
+def enforce_enabled(db):
+    """مفتاح وقف البيع عند انتهاء الترخيص. مقفول افتراضياً على أي جهاز."""
+    return str(_get(db, SET_ENFORCE, "off")).strip().lower() in ("on", "1", "yes", "true")
+
+
+def set_enforce(db, on):
+    """يشغّل/يقفل وقف البيع (من شاشة المدير أو من tools/licence_tool.py)."""
+    _set(db, SET_ENFORCE, "on" if on else "off")
+    try:
+        db.audit(getattr(db, "actor", "") or "", "licence_enforce",
+                 "on" if on else "off")
+    except Exception:
+        pass
+    return bool(on)
+
+
+def effective(db, now=None, base=None):
+    """الحالة اللي بتتحاسب عليها البوابة.
+
+    لو المفتاح تالف أو ناقص، بنرجع لخط زمن التجربة: مفتاح غلط أو مفتاح
+    البرنامج العام لسه مش متسجّل مايقفلش صيدلية شغالة — التجربة بس هي
+    اللي بتخلص في ميعادها.
+    """
+    st = status(db, now=now, base=base)
+    if st["state"] == "invalid":
+        alt = status(db, now=now, text="", base=base)
+        if alt["state"] in ("trial", "trial_over"):
+            alt["message"] = st.get("message", "")
+            return alt
+    return st
+
+
+def sale_blocked_message(db, now=None, base=None):
+    """'' يعني البيع ماشي. جملة عربية واحدة يعني البيع الجديد متوقف.
+
+    البوابة بتتنادى من مكان واحد بس في كل مسار بيع (create_sale)، وكتير
+    من create_order للدليفري. القراءة والتقارير والنسخ والمرتجعات
+    والتعديل والطباعة مفتوحين دايماً — مفيش حجب عليهم.
+    """
+    if not enforce_enabled(db):
+        return ""
+    st = effective(db, now=now, base=base)
+    if st["state"] == "expired":
+        return ("الترخيص خلص — البيع الجديد متوقف على الجهاز ده. "
+                "اتصل بالصيدلي المسؤول لتجديده.")
+    if st["state"] == "trial_over":
+        return ("التجربة خلصت — البيع الجديد متوقف على الجهاز ده. "
+                "محتاج مفتاح ترخيص عشان تكمّل.")
+    return ""
+
+
+def warning_text(db, now=None, base=None):
+    """جملة تحذير واحدة قبل الانتهاء أو بعده، أو ''. مفيش حجب هنا."""
+    st = effective(db, now=now, base=base)
+    state, left = st["state"], st["days_left"]
+    if state in ("expiring", "grace", "expired", "trial_over"):
+        return message_for(state, left, st.get("pharmacy", ""))
+    if state == "trial" and left is not None and left <= WARN_DAYS:
+        return message_for("trial", left)
+    return ""

@@ -1906,7 +1906,9 @@ class DB:
                          "credit_default_limit", "credit_warn_days",
                          "expiry_near_days", "expiry_far_days",
                          # v6.65: قواعد عدّ الدرج (بتلمس الفلوس)
-                         "shift_count_tolerance", "shift_diff_reason")
+                         "shift_count_tolerance", "shift_diff_reason",
+                         # v6.93: وقف البيع عند انتهاء الترخيص (مقفول افتراضياً)
+                         "licence_enforce")
 
     def set_setting(self, key, value):
         # v6.90: الإعدادات اللي بتلمس الفلوس أو التنبيهات أو اسم الصيدلية
@@ -2977,6 +2979,16 @@ class DB:
                 "SELECT * FROM sales WHERE client_ref=?", (client_ref,)).fetchone()
             if row:
                 return row["id"], row["invoice_no"], float(row["total"]), float(row["change_amount"])
+        # v6.93: بوابة الترخيص — البيع الجديد بس، والحجب مقفول افتراضياً.
+        # بعد فحص client_ref فوق عن قصد: إعادة إرسال فاتورة اتعملت خلاص
+        # لازم ترجّع الفاتورة نفسها، مش رفض بسبب ترخيص خلص بعدها.
+        try:
+            import licensing as _licence
+            _licence_block = _licence.sale_blocked_message(self)
+        except Exception:
+            _licence_block = ""
+        if _licence_block:
+            raise ValueError(_licence_block)
         c = self.conn.cursor()
         sale_branch = self._wb()
         lines, subtotal = self._validate_sale_lines(items)
