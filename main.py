@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.92 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.93 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1112,6 +1112,17 @@ def main():
         _lic.note_seen(db)
     except Exception as _e:
         _startup_log("licence init skipped: %s" % type(_e).__name__)
+    # v6.93: تحذير الترخيص — تحذير بس، مفيش حجب هنا. المدير بيشوفه دايماً،
+    # والكاشير بيشوفه بس لو وقف البيع مشغّل على الجهاز ده (وهو مقفول
+    # افتراضياً، فشاشة الكاشير زي ما هي بالحرف).
+    try:
+        import licensing as _lic_w
+        _lic_warn = _lic_w.warning_text(db)
+        if _lic_warn and (self.is_admin or _lic_w.enforce_enabled(db)):
+            self.show_banner(_lic_warn, "warning", toast=False)
+            _startup_log("licence banner: %s" % _lic_w.effective(db)["state"])
+    except Exception as _e:
+        _startup_log("licence banner skipped: %s" % type(_e).__name__)
     # v6.88: أول تشغيل على قاعدة جديدة — كلمة سر عشوائية بدل admin123،
     # بتتعرض مرة واحدة. قاعدة موجودة مبتتلمسش (الدالة بترجع {} بنفسها).
     try:
