@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.46 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.47 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -261,6 +261,16 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
             self._remote_monitor = None
 
     # ---------- Topbar & Status Banner ----------
+    def _decorate_topbar_icons(self):
+        """v6.47: أيقونات مرسومة بدل الإيموجي في شريط الأعلى (الحضور، كلمتي،
+        المساعدة، الثيم). الإيموجي كان بيظهر مربعات ملوّنة على ويندوز."""
+        try:
+            import ui_icons
+            ui_icons.decorate_buttons(self.topbar, ui_theme.palette(
+                self.theme_name, self.ui_accent)["text"])
+        except Exception:
+            pass
+
     def _build_topbar(self):
         self.topbar = CardWidget(self)
         lay = QHBoxLayout(self.topbar)
@@ -295,7 +305,8 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
 
         self._build_branch_selector(lay)
 
-        self.btn_theme = PushButton("🌙 داكن" if self.theme_name == "light" else "☀️ فاتح")
+        self.btn_theme = PushButton("داكن" if self.theme_name == "light" else "فاتح")
+        self._decorate_topbar_icons()
         self.btn_theme.clicked.connect(self.toggle_theme)
         lay.addWidget(self.btn_theme)
 
@@ -303,6 +314,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         b_help.clicked.connect(self.show_shortcuts)
         lay.addWidget(b_help)
         self.btn_help = b_help
+        self._decorate_topbar_icons()
 
 
         # Compact Fluent status strip right under the top bar
@@ -482,7 +494,8 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         ui_theme.apply_win11_window_style(self, theme_name, self.ui_accent)
 
         if hasattr(self, "btn_theme"):
-            self.btn_theme.setText("🌙 داكن" if theme_name == "light" else "☀️ فاتح")
+            self.btn_theme.setText("داكن" if theme_name == "light" else "فاتح")
+            self._decorate_topbar_icons()
         if hasattr(self, "_lbl_brand"):
             self._lbl_brand.setStyleSheet(f"color: {self.pal['accent']};")
         for group in ("dash_cards", "rep_cards", "ai_cards"):
