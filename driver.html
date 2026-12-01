@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>استلام طلبية — الدليفري</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 16px 40px;
+    background: #14161a; color: #eef1f5;
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    font-size: 17px; line-height: 1.6;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #9aa4b2; font-size: 14px; margin-bottom: 18px; }
+  label { display: block; margin: 14px 0 6px; font-size: 15px; color: #c8d0da; }
+  input {
+    width: 100%; padding: 15px 14px; font-size: 20px; letter-spacing: 1px;
+    border-radius: 12px; border: 1px solid #2c333d; background: #1c2128;
+    color: #fff; text-align: center;
+  }
+  input:focus { outline: none; border-color: #35c8c8; }
+  button {
+    width: 100%; margin-top: 20px; padding: 18px 14px; font-size: 20px;
+    font-weight: 700; border: 0; border-radius: 14px;
+    background: #35c8c8; color: #06201f;
+  }
+  button:disabled { opacity: .55; }
+  .box {
+    margin-top: 20px; padding: 16px; border-radius: 14px;
+    background: #1c2128; border: 1px solid #2c333d; display: none;
+  }
+  .ok { border-color: #2f9e6b; }
+  .bad { border-color: #c0554e; }
+  .big { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .row span:first-child { color: #9aa4b2; }
+  .hint { margin-top: 22px; color: #7d8794; font-size: 13px; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>استلام طلبية دليفري</h1>
+  <div class="sub">اكتب رقم الطلبية والكود بتاعك، وبعد كده خد الطلبية.</div>
+
+  <label for="order">رقم الطلبية</label>
+  <input id="order" inputmode="numeric" autocomplete="off" placeholder="DLV-20261201-0001">
+
+  <label for="code">الكود بتاعك</label>
+  <input id="code" inputmode="numeric" autocomplete="off" placeholder="••••" maxlength="6">
+
+  <button id="go">استلمت الطلبية</button>
+
+  <div id="out" class="box"></div>
+
+  <div class="hint">لو الكود مش شغال، كلّم الصيدلية — الكود بيتغير من عندهم في أي وقت.</div>
+
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var orderEl = document.getElementById("order");
+  var codeEl = document.getElementById("code");
+  var out = document.getElementById("out");
+  var go = document.getElementById("go");
+
+  // لو الصفحة اتفتحت من QR الإيصال، رقم الطلبية بيبقى جاهز
+  var pre = q.get("o") || "";
+  if (pre) { orderEl.value = pre; }
+
+  function show(kind, title, rows) {
+    out.className = "box " + kind;
+    out.style.display = "block";
+    var html = '<div class="big">' + title + "</div>";
+    (rows || []).forEach(function (r) {
+      html += '<div class="row"><span>' + r[0] + "</span><span>" + r[1] + "</span></div>";
+    });
+    out.innerHTML = html;
+  }
+
+  function submit() {
+    var order = (orderEl.value || "").trim();
+    var code = (codeEl.value || "").trim();
+    if (!order || !code) {
+      show("bad", "اكتب رقم الطلبية والكود", []);
+      return;
+    }
+    go.disabled = true;
+    fetch("/api/delivery/pickup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order_no: order, code: code })
+    }).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, j: j }; });
+    }).then(function (res) {
+      go.disabled = false;
+      var j = res.j || {};
+      if (res.ok && j.ok) {
+        show("ok", "تم الاستلام", [
+          ["الطلبية", j.order_no || order],
+          ["السواق", j.driver || ""],
+          ["العميل", j.customer || "—"],
+          ["المنطقة", j.area || "—"],
+          ["عدد الأصناف", String(j.items || 0)],
+          ["المطلوب تحصيله", (j.cod ? (j.total || 0).toFixed(2) + " ج.م" : "مدفوع مقدماً")]
+        ]);
+        codeEl.value = "";
+      } else {
+        show("bad", j.error || "مش عارف أستلم الطلبية دي", []);
+      }
+    }).catch(function () {
+      go.disabled = false;
+      show("bad", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []);
+    });
+  }
+
+  go.addEventListener("click", submit);
+  codeEl.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { submit(); }
+  });
+  if (!pre) { orderEl.focus(); } else { codeEl.focus(); }
+})();
+</script>
+</body>
+</html>
