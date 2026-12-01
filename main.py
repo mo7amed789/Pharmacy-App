@@ -103,7 +103,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.60 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.61 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -635,7 +635,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         self._tab_built[idx] = True
         page = self._tab_widgets[idx]
         builder(page)
-        # v6.60: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
+        # v6.61: أي إيموجي في نص زرار بيتحول لأيقونة مرسومة (أو بيتشال)،
         # فمفيش مربعات فاضية على ويندوز.
         try:
             import ui_icons
@@ -830,7 +830,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
     def _live_update_status_label(self):
         if not hasattr(self, "lbl_live_update"):
             return
-        now = datetime.now().strftime("%H:%M")  # v6.60: ساعة ودقيقة، زي باقي الشاشات
+        now = datetime.now().strftime("%H:%M")  # v6.61: ساعة ودقيقة، زي باقي الشاشات
         if self._live_last_ok:
             self.lbl_live_update.setText("متصل — آخر تحديث: %s (كل 3 ثوانٍ)" % now)
         else:
