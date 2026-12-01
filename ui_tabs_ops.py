@@ -1313,20 +1313,20 @@ class OpsTabsMixin:
         top.addWidget(StrongBodyLabel("التقرير:"))
         cb_rep = ComboBox()
         cb_rep.addItems(list(self.EXTRA_REPORTS))
-        cb_rep.setMinimumWidth(240)
+        cb_rep.setMinimumWidth(170)
         top.addWidget(cb_rep)
         top.addWidget(BodyLabel("من:"))
         e_from = LineEdit()
         e_from.setText(date.today().isoformat())
-        e_from.setFixedWidth(120)
+        e_from.setFixedWidth(104)
         top.addWidget(e_from)
         top.addWidget(BodyLabel("إلى:"))
         e_to = LineEdit()
         e_to.setText(date.today().isoformat())
-        e_to.setFixedWidth(120)
+        e_to.setFixedWidth(104)
         top.addWidget(e_to)
         cb_drug = ComboBox()
-        cb_drug.setMinimumWidth(240)
+        cb_drug.setMinimumWidth(170)
         cb_drug.setVisible(False)
         top.addWidget(cb_drug)
         top.addStretch(1)
@@ -1369,7 +1369,11 @@ class OpsTabsMixin:
             ui_theme.configure_table(tree, header, widths,
                                      stretch_cols=(0,), min_height=380)
             ui_theme.set_table_rows(tree, rows)
-            lbl.setText(" • ".join("%s: %s" % (k, v) for k, v in (totals or [])) or "لا توجد بيانات")
+            # two totals per line: one long line is wider than a small
+            # screen and its left end gets cut (v6.45)
+            pairs = ["%s: %s" % (k, v) for k, v in (totals or [])]
+            lines = [" • ".join(pairs[i:i + 2]) for i in range(0, len(pairs), 2)]
+            lbl.setText("\n".join(lines) or "لا توجد بيانات")
 
         def on_report(_i=None):
             is_move = cb_rep.currentText() == "حركة صنف خلال فترة"
