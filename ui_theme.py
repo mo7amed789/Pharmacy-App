@@ -1160,8 +1160,19 @@ def strip_emoji(text):
     return s.strip()
 
 
+EMPTY_TABLE_TEXT = "لا توجد بيانات"
+
+
 def set_table_rows(table: TableWidget, rows_values, row_styles=None):
     """Fast batch populate TableWidget without intermediate repaints."""
+    # v6.60: جدول فاضي ميفضلش أبيض من غير كلام — بيقول "لا توجد بيانات"
+    rows_values = list(rows_values or [])
+    if not rows_values:
+        try:
+            cols = max(1, table.columnCount())
+        except Exception:
+            cols = 1
+        rows_values = [tuple([EMPTY_TABLE_TEXT] + [""] * (cols - 1))]
     _record_number_floors(table, rows_values)
     table.setUpdatesEnabled(False)
     try:
