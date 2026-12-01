@@ -50,6 +50,19 @@ _KIND_META = {
 }
 
 
+def _strip_color(kind):
+    """v6.79: شريط النافذة أحمر للتنبيه والخطأ زي شكل البرنامج القديم.
+
+    الشكل اللي المستخدم وّراه: شريط أحمر فوق نافذة "مخزون غير كافٍ".
+    الأيقونة بتفضل بلون نوعها (مثلث أصفر للتنبيه، أحمر للخطأ)،
+    والنافذة المعلوماتية زي ما هي.
+    """
+    if kind in ("warning", "error"):
+        return ui_theme.status_colors("danger", _THEME_NAME, _ACCENT)[0]
+    k = _KIND_META.get(kind, _KIND_META["info"])[1]
+    return ui_theme.status_colors(k, _THEME_NAME, _ACCENT)[0]
+
+
 def _resolve_parent(parent):
     if parent is not None and hasattr(parent, "isVisible"):
         return parent
@@ -94,7 +107,7 @@ def _run_fluent_message(title, message, kind, parent=None, yes_no=False):
 
     strip = QFrame()
     strip.setFixedHeight(5)
-    strip.setStyleSheet(f"background-color: {fg};")
+    strip.setStyleSheet(f"background-color: {_strip_color(kind)};")
     root.addWidget(strip)
 
     head = QHBoxLayout()
