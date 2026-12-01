@@ -111,7 +111,9 @@ def inventory_preview(db, bindings):
                 price = Decimal(str(drug["sell_price"]))
                 if not price.is_finite() or price <= 0 or price != price.quantize(Decimal("0.01")):
                     raise ValueError("invalid positive two-decimal sale price")
-                units = db.sellable_stock(drug["id"]) if drug["active"] else 0
+                # v6.76: الرقم اللي بيتعرض للعميل = المتاح بعد حجز الدليفري،
+                # مش اللي على الرف. من غير حجز الرقم زي ما هو بالظبط.
+                units = db.available_stock(drug["id"]) if drug["active"] else 0
                 items.append({"externalProductId": local, "medicineId": mid,
                               "availableQuantity": max(0, units) // units_per_box(drug),
                               "price": format(price, ".2f"), "currency": "EGP",
