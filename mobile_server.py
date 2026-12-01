@@ -1139,6 +1139,11 @@ def _make_handler(db_path, req_log=None):
                         self.end_headers()
                 elif path == "/":
                     self._serve_landing()
+                elif path == "/driver":
+                    # v6.72: صفحة السواق — بتتفتح على موبايله من شبكة
+                    # الصيدلية. مفيش تطبيق ومفيش تسطيب، والكود هو اللي
+                    # بيثبت مين السواق.
+                    self._serve_static("driver.html", "text/html; charset=utf-8", max_age=0)
                 elif path == "/zxing.min.js":
                     # v4.9: serve ONLY the vendored ZXing decoder bundle,
                     # locally, so the phone needs no internet and no CDN.
@@ -1219,6 +1224,10 @@ def _make_handler(db_path, req_log=None):
                     self._api_create_invoice()
                 elif path == "/api/drugs":
                     self._api_create_drug()
+                elif path == "/api/delivery/pickup":
+                    # v6.72: السواق بيكتب رقم الطلبية + كوده، والنظام
+                    # بيسجل مين استلم وامتى. كل محاولة بتتسجل في اللوج.
+                    self._api_delivery_pickup()
                 elif path == "/api/scan-result":
                     # v6.23: the phone delivers one scanned barcode.
                     self._api_scan_result()
@@ -1284,7 +1293,7 @@ def _make_handler(db_path, req_log=None):
             directory listing, no other files are served. API
             responses are never served here and never cached."""
             allowed = {"manifest.json", "sw.js",
-                       "icon-192.png", "icon-512.png"}
+                       "icon-192.png", "icon-512.png", "driver.html"}
             if filename not in allowed:
                 self._send_json(404, {"error": "غير موجود"})
                 return
@@ -1445,6 +1454,72 @@ def _make_handler(db_path, req_log=None):
             if not self._require_pin():
                 return
             self._send_json(200, _scan_phone_view())
+
+        def _api_delivery_pickup(self):
+            """v6.72: POST /api/delivery/pickup {"order_no": str, "code": str}.
+
+            ده المسار الوحيد اللي مش محتاج PIN: الكود الشخصي للسواق هو
+            اللي بيثبت مين هو. عشان كده المحاولات الغلط بتتحسب بنفس
+            عدّاد المحاولات الفاشلة (قفل دقيقة بعد 5 محاولات) وبتتسجل
+            في delivery_pickup_log مع الـIP، فأي كود مشترك بيبان.
+            """
+            if self._pin_locked():
+                self._send_json(429, {"error": "محاولات كتير غلط — استنى دقيقة"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 4096:
+                    raise ValueError()
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                order_no = str(data.get("order_no") or "").strip()
+                code = str(data.get("code") or "").strip()
+            except (ValueError, TypeError):
+                self._send_json(400, {"error": "البيانات غير صالحة"})
+                return
+            if not order_no or not code:
+                self._send_json(400, {"error": "اكتب رقم الطلبية والكود"})
+                return
+            db = self._db()
+            try:
+                import delivery
+                driver = delivery.driver_by_code(db, code)
+                order = delivery.order_by_no(db, order_no)
+                if not order:
+                    delivery.log_pickup_fail(db, order_no, code,
+                                             "order not found", self._client_ip())
+                    self._pin_failed()
+                    self._send_json(404, {"error": "رقم الطلبية مش موجود"})
+                    return
+                if not driver:
+                    delivery.log_pickup_fail(db, order_no, code,
+                                             "bad code", self._client_ip())
+                    self._pin_failed()
+                    self._send_json(401, {"error": "الكود غلط — جرّب تاني أو كلّم الصيدلية"})
+                    return
+                try:
+                    delivery.mark_picked(db, order["id"], driver["id"],
+                                         ip=self._client_ip())
+                except ValueError as e:
+                    delivery.log_pickup_fail(db, order_no, code,
+                                             "not ready", self._client_ip())
+                    self._send_json(409, {"error": str(e)})
+                    return
+                self._pin_succeeded()
+                fresh = delivery.get_order(db, order["id"]) or order
+                items = delivery.order_items(db, order["id"])
+                self._send_json(200, {
+                    "ok": True,
+                    "driver": delivery.display_name(driver),
+                    "order_no": fresh.get("order_no"),
+                    "customer": fresh.get("customer_name") or "",
+                    "area": fresh.get("area") or "",
+                    "items": len(items),
+                    "total": float(fresh.get("total") or 0),
+                    "picked_at": fresh.get("picked_at") or "",
+                    "cod": (fresh.get("payment_mode") or "cod") == "cod",
+                })
+            finally:
+                db.close()
 
         def _api_scan_result(self):
             """v6.23: POST /api/scan-result {"id": int, "code": str}.
