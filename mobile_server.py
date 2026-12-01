@@ -844,6 +844,7 @@ def _make_handler(db_path, req_log=None):
         _RATE_WINDOW = 60
 
         def _rate_limited(self):
+            self._purge_counters()
             ip = self._client_ip()
             if ip in ("127.0.0.1", "::1"):
                 return False
@@ -856,6 +857,58 @@ def _make_handler(db_path, req_log=None):
                     return True
                 q.append(now)
                 return False
+
+        # ---- v6.87: العدّادات في الذاكرة مبتكبرش للأبد ----
+        _LAST_PURGE = [0.0]
+
+        def _purge_counters(self):
+            """كل 5 دقايق: نشيل الـIPs اللي عدّادها بقى فاضي.
+
+            قبل كده _RATE و _PIN_FAILS كانوا بيكبروا مع كل IP جديد
+            (كل جهاز بيدخل شبكة الصيدلية) ومفيش حاجة بتشيلهم خالص.
+            """
+            now = time.time()
+            if now - Handler._LAST_PURGE[0] < 300:
+                return
+            Handler._LAST_PURGE[0] = now
+            try:
+                with Handler._RATE_LOCK:
+                    for k in [k for k, q in Handler._RATE.items()
+                              if not q or q[-1] < now - Handler._RATE_WINDOW]:
+                        Handler._RATE.pop(k, None)
+                with Handler._PIN_FAILS_LOCK:
+                    for k, rec in list(Handler._PIN_FAILS.items()):
+                        if float(rec.get("locked_until", 0) or 0) <= now \
+                                and not rec.get("count"):
+                            Handler._PIN_FAILS.pop(k, None)
+            except Exception:
+                pass
+
+        # ---- v6.87: طلب POST من صفحة تانية يترفض ----
+        def _post_guard(self):
+            """(ok, سبب_الرفض) — POST لازم يكون JSON ومن نفس أصل الصفحة.
+
+            قبل كده أي صفحة مفتوحة على الموبايل (أو على أي جهاز على الشبكة)
+            كانت تقدر تبعت طلبات لـ /api/login و /api/delivery/pickup من غير
+            ما المتصفح يمنعها — تقفل الـIP أو تجرّب أكواد. دلوقتي: نوع
+            البيانات لازم JSON، والأصل (Origin) لازم يطابق الـHost.
+            """
+            ctype = str(self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except Exception:
+                n = 0
+            if n > 0 and ctype != "application/json":
+                return False, "نوع البيانات لازم يكون JSON"
+            origin = str(self.headers.get("Origin") or "").strip()
+            if origin:
+                try:
+                    o = urlparse(origin)
+                except Exception:
+                    return False, "أصل الطلب غير صالح"
+                if (o.netloc or "").lower() != str(self.headers.get("Host") or "").lower():
+                    return False, "الطلب جاي من صفحة تانية — اترفض"
+            return True, ""
 
         def send_response(self, code, message=None):
             # v5.6: record every request (status known here) exactly
@@ -1270,6 +1323,10 @@ def _make_handler(db_path, req_log=None):
             parsed = urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:
+                ok, why = self._post_guard()
+                if not ok:
+                    self._send_json(403, {"error": why})
+                    return
                 if path == "/api/login":
                     self._api_login()
                 elif path == "/api/logout":
@@ -1304,8 +1361,10 @@ def _make_handler(db_path, req_log=None):
 
         def do_OPTIONS(self):  # phone browsers may preflight
             self.send_response(204)
+            # v6.87: X-Mobile-PIN مش بيتعلن هنا — الصفحة نفس الأصل،
+            # وإعلانه كان بيسمح لصفحة تانية على الشبكة تبعت الرمز.
             self.send_header("Access-Control-Allow-Headers",
-                             "Content-Type, X-Mobile-PIN")
+                             "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
