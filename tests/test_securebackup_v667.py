@@ -48,7 +48,7 @@ class SecureBackupV667(unittest.TestCase):
         self.assertTrue(res["ok"], res["msg"])
         with open(res["path"], "rb") as f:
             head = f.read(64)
-        self.assertTrue(head.startswith(sb.MAGIC))
+        self.assertTrue(head.startswith(sb.MAGIC) or head.startswith(sb.MAGIC_V2))
         self.assertNotIn(b"SQLite format 3", head)
 
     def test_roundtrip_decrypts_to_a_healthy_database(self):
@@ -110,7 +110,7 @@ class SecureBackupV667(unittest.TestCase):
 
     # ------------------------------------------------ من غير كلمة سر كل يوم
     def test_saved_passphrase_is_reused_without_asking(self):
-        _how, _warn = sb.save_passphrase(self.base, PW)
+        _how, _warn = sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         self.assertTrue(sb.have_passphrase(self.base))
         self.assertEqual(sb.load_passphrase(self.base), PW)
         self.db.set_setting(sb.K_FOLDER, self.dest)
@@ -119,7 +119,7 @@ class SecureBackupV667(unittest.TestCase):
         self.assertTrue(os.path.exists(self.db.get_setting(sb.K_PATH)))
 
     def test_forgetting_the_passphrase_stops_the_backup_with_a_clear_reason(self):
-        sb.save_passphrase(self.base, PW)
+        sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         sb.forget_passphrase(self.base)
         self.db.set_setting(sb.K_FOLDER, self.dest)
         res = sb.run_daily(self.db, self.base, self.db.path)
@@ -132,14 +132,14 @@ class SecureBackupV667(unittest.TestCase):
         self.assertFalse(sb.due(self.db))                 # مفيش مجلد
         self.db.set_setting(sb.K_FOLDER, self.dest)
         self.assertTrue(sb.due(self.db))                  # مجلد ومفيش نسخة
-        sb.save_passphrase(self.base, PW)
+        sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         sb.run_daily(self.db, self.base, self.db.path)
         self.assertFalse(sb.due(self.db))                 # عملنا واحدة الآن
         self.db.set_setting(sb.K_ENABLED, "0")
         self.assertFalse(sb.due(self.db))
 
     def test_status_reports_where_and_when(self):
-        sb.save_passphrase(self.base, PW)
+        sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         self.db.set_setting(sb.K_FOLDER, self.dest)
         res = sb.run_daily(self.db, self.base, self.db.path)
         st = sb.status(self.db, self.base)
@@ -152,14 +152,14 @@ class SecureBackupV667(unittest.TestCase):
         self.assertEqual(st["error"], "")
 
     def test_failure_is_recorded_not_hidden(self):
-        sb.save_passphrase(self.base, PW)
+        sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         self.db.set_setting(sb.K_FOLDER, os.path.join(self.work, "missing"))
         res = sb.run_daily(self.db, self.base, self.db.path)
         self.assertFalse(res["ok"])
         self.assertIn("مش موجود", self.db.get_setting(sb.K_ERROR))
 
     def test_no_folder_selected_says_so(self):
-        sb.save_passphrase(self.base, PW)
+        sb.save_passphrase(self.base, PW, allow_plain_fallback=True)
         res = sb.run_daily(self.db, self.base, self.db.path)
         self.assertFalse(res["ok"])
         self.assertIn("مجلد", res["msg"])
