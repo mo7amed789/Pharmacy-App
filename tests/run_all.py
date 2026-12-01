@@ -78,7 +78,7 @@ def main():
                  "test_datetime_format_v657.py", "test_toolbar_v658.py",
                  "test_terms_v659.py", "test_empty_v660.py",
                  "test_reports_fit_v661.py", "test_expiry_v662.py",
-                 "test_credit_v663.py"):
+                 "test_credit_v663.py", "test_shiftcount_v665.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
