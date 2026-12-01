@@ -91,9 +91,12 @@ class OpsTabsMixin:
         top = QHBoxLayout(top_card)
         top.setContentsMargins(12, 10, 12, 10)
         top.setSpacing(8)
-        top.addWidget(StrongBodyLabel("التاريخ (سنة-شهر-يوم):"))
+        top.addWidget(StrongBodyLabel("التاريخ (يوم-شهر-سنة):"))
+        # v6.58: التاريخ بيتعرض يوم/شهر/سنة (كان خام 2026-12-01)، وبيتقبل الصيغتين
         self.e_rep_date = LineEdit()
-        self.e_rep_date.setText(date.today().isoformat())
+        self.e_rep_date.setText(ar_date(date.today().isoformat()))
+        self.e_rep_date.setPlaceholderText("يوم/شهر/سنة")
+        self.e_rep_date.setLayoutDirection(Qt.LeftToRight)
         self.e_rep_date.setFixedWidth(130)
         top.addWidget(self.e_rep_date)
 
@@ -166,7 +169,7 @@ class OpsTabsMixin:
     def reports_refresh(self):
         if not hasattr(self, "tree_best"):
             return
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        day = self._rep_day()
         try:
             r = self.db.report_daily(day)
         except ValueError as e:
@@ -589,6 +592,20 @@ class OpsTabsMixin:
         win.finished.connect(lambda _r=0: setattr(self, "_inv_win", None))
         self._inv_refresh()
         win.show()
+
+    def _rep_day(self):
+        """v6.58: تاريخ التقارير كـ ISO للاستعلامات — بيقبل يوم/شهر/سنة أو ISO."""
+        raw = self.e_rep_date.text().strip()
+        if not raw:
+            return date.today().isoformat()
+        m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", raw)
+        if m:
+            d, mo, y = (int(x) for x in m.groups())
+            try:
+                return date(y, mo, d).isoformat()
+            except ValueError:
+                return date.today().isoformat()
+        return raw
 
     def _inv_filters(self):
         src = {"الكل": None, "كمبيوتر": "pc", "موبايل": "mobile"}.get(self._inv_src.currentText())
@@ -1181,7 +1198,7 @@ class OpsTabsMixin:
         messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
 
     def _daily_data(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        day = self._rep_day()
         sales = [s for s in self.db.sales_on(day) if s.get("status") == "completed"]
         rep = self.db.report_daily(day)
         return day, sales, rep
@@ -1213,7 +1230,7 @@ class OpsTabsMixin:
         ])
 
     def export_best_xlsx(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        day = self._rep_day()
         try:
             rows = [(b["trade_en"], int(b["units"] or 0), float(b["total"] or 0))
                     for b in self.db.report_best_sellers(day)]
@@ -1507,7 +1524,7 @@ class OpsTabsMixin:
         self._choose_print_variant("قيمة المخزون", header, data, totals)
 
     def export_daily_csv(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        day = self._rep_day()
         try:
             sales = self.db.sales_on(day)
         except ValueError as e:
@@ -1517,7 +1534,7 @@ class OpsTabsMixin:
         self._export_csv("daily_sales_%s.csv" % day, ["invoice", "date", "cashier", "total", "payment", "status"], rows)
 
     def export_best_csv(self):
-        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        day = self._rep_day()
         try:
             rows = [(b["trade_en"], b["units"], b["total"]) for b in self.db.report_best_sellers(day)]
         except ValueError as e:
