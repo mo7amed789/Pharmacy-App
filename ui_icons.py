@@ -304,6 +304,23 @@ def icon_for(name, color="#8a8f98", size=18):
     return QIcon(pix)
 
 
+def decorate_labels(root):
+    """يشيل الإيموجي من نص أي QLabel في الشجرة (العناوين والحالات)،
+    عشان مايتحوّلش لمربع فاضي على ويندوز. بيرجع عدد اللي اتغيّر."""
+    from PySide6.QtWidgets import QLabel
+    changed = 0
+    try:
+        for lab in root.findChildren(QLabel):
+            txt = lab.text()
+            clean = strip_emoji(txt)
+            if clean != txt:
+                lab.setText(clean)
+                changed += 1
+    except Exception:
+        pass
+    return changed
+
+
 def decorate_buttons(root, color=None):
     """نفس decorate_button لكل الأزرار في شجرة واجهة معيّنة."""
     from PySide6.QtWidgets import QAbstractButton
