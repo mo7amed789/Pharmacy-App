@@ -427,7 +427,7 @@ class CoreTabsMixin:
         self.e_search.setPlaceholderText("اكتب اسم الدواء أو المادة الفعالة...")
         self.e_search.setMinimumWidth(150)
         self.e_search.textChanged.connect(lambda _t: self._debounce("pos_search", 120, self.pos_search_refresh))
-        self.e_search.returnPressed.connect(self.pos_search_refresh)
+        self.e_search.returnPressed.connect(self.pos_search_enter)
         top.addWidget(self.e_search, 1)
 
         btn_s = PushButton("بحث")
@@ -450,7 +450,7 @@ class CoreTabsMixin:
         left.setContentsMargins(12, 12, 12, 12)
         left.setSpacing(8)
         left.addWidget(StrongBodyLabel("نتائج البحث (اضغط مرتين للإضافة):"))
-        self.list_search = self.make_drug_search_tree(min_height=150)
+        self.list_search = self.make_drug_search_tree(min_height=110)
         self.list_search.drugActivated.connect(lambda _d: self.pos_add_selected())
         try:
             self.list_search.itemSelectionChanged.connect(self._pos_units_from_selection)
@@ -500,26 +500,27 @@ class CoreTabsMixin:
              ui_theme.price_column_width(), ui_theme.price_column_width(),
              ui_theme.price_column_width(), 70),
             stretch_cols=(0,),
-            min_height=150,
+            min_height=96,
         )
         right.addWidget(self.tree_cart, 1)
 
-        cbtns = QHBoxLayout()
+        # v6.50: شبكة 3×2 مقصودة بدل ما الأزرار الستة تتكسر لوحدها على
+        # سطرين لما المساحة تضيق (استدعاء كان بينزل لوحده).
+        cbtns = QGridLayout()
         cbtns.setSpacing(6)
-        for text, fn, p_color in [
+        for i, (text, fn, p_color) in enumerate([
             ("خصم السطر", self.pos_line_discount_dialog, None),
             ("حذف", self.pos_remove_line, self.pal["danger"]),
             ("استرجاع", self.pos_restore_line, self.pal["success"]),
             ("مسح الفاتورة", self.pos_clear_cart, self.pal["warning"]),
             ("تعليق", self.pos_hold, None),
             ("استدعاء", self.pos_recall, None),
-        ]:
+        ]):
             b = PushButton(text)
             if p_color:
                 b.setStyleSheet(f"color: {p_color}; font-weight: bold;")
             b.clicked.connect(fn)
-            cbtns.addWidget(b)
-        cbtns.addStretch(1)
+            cbtns.addWidget(b, i // 3, i % 3)
         right.addLayout(cbtns)
         mid.addWidget(right_card)
         # v6.38: the results table needs the room (it had ~690px for 8 columns,
@@ -528,6 +529,10 @@ class CoreTabsMixin:
         mid.setStretchFactor(0, 5)
         mid.setStretchFactor(1, 3)
         mid.setSizes([800, 480])
+        # v6.50: الـsplitter ميحجزش ارتفاع أكبر من المتاح، فآخر سطر في الصفحة
+        # مايتقصّش نصه عند 1366×768؛ الجداول تتقلّص وتتمرّر من جوه.
+        self._pos_split.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self._pos_split.setMinimumHeight(220)
         tab.addWidget(self._pos_split, 1)
 
         # Bottom Totals & Checkout Card
@@ -723,8 +728,19 @@ class CoreTabsMixin:
         self.pos_add_drug(drug, pack or "box", 1)
         self.e_barcode.setFocus()
 
-    def pos_add_selected(self):
-        drug = self.list_search.selected_drug()
+    def pos_search_enter(self):
+        """v6.50: Enter في خانة البحث يضيف النتيجة المحددة (أو أول نتيجة)
+        على طول ويرجّع التركيز للباركود، بدل ما يعيد البحث بس."""
+        results = getattr(self.list_search, "_results", None) or []
+        if not results:
+            self.pos_search_refresh()
+            results = getattr(self.list_search, "_results", None) or []
+            if not results:
+                return
+        self.pos_add_selected(self.list_search.selected_drug() or results[0])
+
+    def pos_add_selected(self, drug=None):
+        drug = drug or self.list_search.selected_drug()
         if not drug:
             messagebox.showinfo("تنبيه", "اختر دواء من نتائج البحث أولاً", parent=self)
             return
