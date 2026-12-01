@@ -480,3 +480,145 @@ def parse_whatsapp(text, db):
         "unmatched": unmatched,
         "raw": text,
     }
+
+
+# ------------------------------------------------------------ التسليم والمرتجع
+def _items_spec(db, order_id):
+    """بتحوّل أصناف الطلبية لصيغة دوال البيع القديمة بالظبط.
+
+    أي صنف مش مربوط بدوا في المخزن بيوقف التسليم — مفيش بيع بالاسم بس.
+    """
+    spec = []
+    for it in order_items(db, order_id):
+        if not it.get("drug_id"):
+            raise ValueError("فيه صنف في الطلبية مش مربوط بدوا في المخزن — "
+                             "عدّل الطلبية الأول (اسم: %s)" % (it.get("free_text") or "؟"))
+        unit = (it.get("pack_level") or "box").strip() or "box"
+        qty = float(it.get("qty_display") or 0)
+        if qty <= 0:
+            qty = float(it.get("qty_units") or 0)
+        if qty <= 0:
+            raise ValueError("فيه صنف بكمية صفر")
+        spec.append({"drug_id": it["drug_id"], "unit": unit, "qty": qty})
+    if not spec:
+        raise ValueError("الطلبية فاضية")
+    return spec
+
+
+def deliver_order(db, order_id, user, shift_id=None):
+    """تسليم الطلبية = فاتورة بيع حقيقية.
+
+    مبنعملش حساب تاني: بننادي نفس دالة البيع اللي الكاشير بيستخدمها
+    (create_sale_from_items)، فالفيفو والخصم والربح وكاش الوردية
+    كلهم من نفس المكان. لو البيع فشل، الطلبية مبتتغيرش.
+    """
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o["status"] != "out":
+        raise ValueError("الطلبية دي مش مع سواق (حالتها: %s)"
+                         % AR_STATUS.get(o["status"], o["status"]))
+    if o.get("sale_id"):
+        raise ValueError("الطلبية دي اتسجلت فاتورة خلاص")
+    spec = _items_spec(db, order_id)
+    method = "cash" if (o.get("payment_mode") or "cod") == "cod" else "cash"
+    sale_id, invoice_no, total, change = db.create_sale_from_items(
+        user, spec, payment_method=method, shift_id=shift_id,
+        source="delivery")
+    db.conn.execute(
+        "UPDATE delivery_orders SET status='delivered', delivered_at=?,"
+        " sale_id=?, deliver_shift_id=?, total=? WHERE id=?",
+        (_now(), sale_id, shift_id, float(total), order_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_delivered",
+                 "%s -> %s total=%.2f" % (o["order_no"], invoice_no, float(total)))
+    return {"sale_id": sale_id, "invoice_no": invoice_no, "total": float(total)}
+
+
+def refuse_order(db, order_id, user, shift_id=None, reason=""):
+    """مرتجع الطلبية.
+
+    • طلبية اتسلّمت (ليها فاتورة): بترجع بنفس دالة المرتجع القديمة
+      (return_sale) — بترجّع البضاعة للمخزون والفلوس مع بعض.
+    • طلبية لسه مع السواق: مفيش فاتورة أصلاً، فمفيش بيع ومفيش مخزون
+      اتحرك — بنسجل الحالة والسبب بس.
+    """
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o["status"] in ("refused", "cancelled"):
+        raise ValueError("الطلبية دي متسجلة مرتجع خلاص")
+    if o.get("sale_id"):
+        db.return_sale(int(o["sale_id"]), user or "",
+                       return_shift_id=shift_id,
+                       refund_method="cash", reason=reason or "مرتجع دليفري")
+        note = "اترجعت الفاتورة %s" % o["sale_id"]
+    else:
+        note = "مفيش فاتورة — البضاعة رجعت من غير حركة مخزون"
+    db.conn.execute(
+        "UPDATE delivery_orders SET status='refused' WHERE id=?", (order_id,))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_refused",
+                 "%s — %s — %s" % (o["order_no"], note, reason or ""))
+    return {"order_no": o["order_no"], "note": note}
+
+
+# ------------------------------------------------------------ تسوية السواق
+def cash_due_for_driver_shift(db, driver_id, shift_id):
+    """اللي المفروض يكون مع السواق في الوردية دي.
+
+    بنحسب على وردية التسليم (deliver_shift_id) لو متسجلة، وإلا وردية
+    الطلبية نفسها — والفلوس بتيجي من الفواتير اللي اتعملت فعلاً.
+    """
+    q = ("SELECT COALESCE(SUM(total),0) AS s, COUNT(*) AS n FROM delivery_orders"
+         " WHERE driver_id=? AND status='delivered' AND payment_mode='cod'"
+         "   AND COALESCE(deliver_shift_id, shift_id)=?")
+    r = db.conn.execute(q, (driver_id, shift_id)).fetchone()
+    return {"cash": float(r["s"] or 0), "orders": int(r["n"] or 0)}
+
+
+def settle_driver(db, driver_id, shift_id, counted_cash, user, note=""):
+    """تسوية كاش السواق آخر الشيفت.
+
+    الفرق بيتسجل — مش بيتشطب ولا بيتظبط لوحده. لو مش صفر، بيتسجل
+    بردو في audit_log عشان يبان في المراجعة.
+    """
+    d = get_driver(db, driver_id)
+    if not d:
+        raise ValueError("السواق مش موجود")
+    if not shift_id:
+        raise ValueError("اختار الوردية الأول")
+    due = cash_due_for_driver_shift(db, driver_id, shift_id)
+    float_amt = float(d.get("cash_float") or 0)
+    expected = due["cash"] + float_amt
+    try:
+        counted = float(counted_cash)
+    except (TypeError, ValueError):
+        raise ValueError("المبلغ المستلم غير صالح")
+    if counted < 0:
+        raise ValueError("المبلغ المستلم مينفعش يكون سالب")
+    diff = round(counted - expected, 2)
+    cur = db.conn.execute(
+        """INSERT INTO delivery_cash
+           (driver_id, shift_id, collected_cash, float_returned, counted_cash,
+            difference, counted_by, counted_at, note)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (driver_id, shift_id, due["cash"], float_amt, counted, diff,
+         user or "", _now(), note or ""))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_settle",
+                 "%s shift=%s due=%.2f counted=%.2f diff=%.2f"
+                 % (display_name(d), shift_id, expected, counted, diff))
+    return {"id": cur.lastrowid, "due": due["cash"], "orders": due["orders"],
+            "float": float_amt, "expected": round(expected, 2),
+            "counted": round(counted, 2), "difference": diff}
+
+
+def settlements_for_shift(db, shift_id):
+    rows = db.conn.execute(
+        "SELECT * FROM delivery_cash WHERE shift_id=? ORDER BY id DESC",
+        (shift_id,)).fetchall()
+    return [dict(r) for r in rows]
