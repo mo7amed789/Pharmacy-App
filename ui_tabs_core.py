@@ -8,6 +8,8 @@ Core tabs mixin (PySide6-Fluent-Widgets):
   - Tab 4: Customers (العملاء)
 """
 from datetime import date, datetime, timedelta
+import csv
+import re
 import sqlite3
 import time as _t
 
@@ -53,6 +55,7 @@ from database import (
     unit_price,
     units_for_qty,
 )
+import report_tools
 import ui_dialogs as messagebox
 import ui_theme
 
@@ -260,13 +263,13 @@ class CoreTabsMixin:
                 al_rows.append(("نقص مخزون", d["trade_en"], "المخزون %.1f علبة — الحد الأدنى %s" % (d.get("stock_boxes", 0), d["min_stock"])))
                 al_styles.append((p["danger"], p["danger_bg"]))
             for b in _exp["expired"][:4]:
-                al_rows.append(("منتهي", b["trade_en"], "تشغيلة %s انتهت %s — اعزلها" % (b["batch_no"], b["expiry"])))
+                al_rows.append(("منتهي", b["trade_en"], "تشغيلة %s انتهت %s — اعزلها" % (b["batch_no"], ar_date(b["expiry"]))))
                 al_styles.append((p["danger"], p["danger_bg"]))
             for b in _exp["near"][:6]:
-                al_rows.append(("قرب انتهاء", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], b["expiry"])))
+                al_rows.append(("قرب انتهاء", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], ar_date(b["expiry"]))))
                 al_styles.append((p["warning"], p["warning_bg"]))
             for b in _exp["far"][:4]:
-                al_rows.append(("صلاحية", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], b["expiry"])))
+                al_rows.append(("صلاحية", b["trade_en"], "تشغيلة %s تنتهي %s" % (b["batch_no"], ar_date(b["expiry"]))))
                 al_styles.append((p["info"], p["info_bg"] if p.get("info_bg") else None))
             if not al_rows:
                 al_rows.append(("", "لا توجد تنبيهات", "كل شيء تحت السيطرة"))
@@ -1494,7 +1497,10 @@ class CoreTabsMixin:
                 ent.setText(val)
                 row.addWidget(ent, 1)
                 b_cam = PrimaryPushButton("📷 مسح")
-                b_cam.clicked.connect(lambda _c=False, e=ent: self._barcode_scan_dialog(e))
+                # v6.63: نافذة المسح بتتفتح جوه شاشة الدواء (اللي هي modal)،
+                # فلازم تبقى ابنها — قبل كده كانت بتتفتح ورا الشاشة (تحت)
+                # بدل ما تطلع قدامها وفي نصها.
+                b_cam.clicked.connect(lambda _c=False, e=ent, w=win: self._barcode_scan_dialog(e, parent=w))
                 row.addWidget(b_cam)
                 form.addLayout(row)
                 fields[key] = ent
@@ -1596,12 +1602,23 @@ class CoreTabsMixin:
         lay.addWidget(CaptionLabel("البيع يأخذ دائماً من أقرب تشغيلة تنتهي أولاً (FEFO)."))
         win.exec()
 
-    def _barcode_scan_dialog(self, target):
-        win = QDialog(self)
+    def _barcode_scan_dialog(self, target, parent=None):
+        """v6.63: parent = الشاشة اللي فتحت المسح. النافذة بتطلع قدامها وفي
+        نصها بالظبط، وبتفضل قابلة للاستخدام وهي مفتوحة (كانت بتتفتح ورا
+        شاشة الدواء لأنها كانت بتتعلق بالنافذة الرئيسية)."""
+        host = parent if parent is not None else self
+        win = QDialog(host)
         win.setWindowTitle("📷 مسح باركود العلبة")
         win.setLayoutDirection(Qt.RightToLeft)
         win.setStyleSheet(ui_theme.window_qss())
         ui_theme.fit_dialog_widget(win, 520, 400)
+        if parent is not None:
+            try:
+                pg = parent.frameGeometry()
+                win.move(pg.x() + max(0, (pg.width() - win.width()) // 2),
+                         pg.y() + max(0, (pg.height() - win.height()) // 2))
+            except Exception:
+                pass
         lay = QVBoxLayout(win)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
@@ -1690,6 +1707,8 @@ class CoreTabsMixin:
         lay.addWidget(btn_cancel)
         win.finished.connect(_cleanup)
         usb_entry.setFocus()
+        win.raise_()
+        win.activateWindow()
         win.exec()
 
     def adjust_stock_dialog(self):
@@ -1730,22 +1749,53 @@ class CoreTabsMixin:
         out = []
         for key, label in (("expired", "منتهية"), ("near", "قريبة"), ("far", "بعيدة")):
             for b in bands[key]:
-                out.append((b["trade_en"], b.get("batch_no") or "", b.get("expiry") or "",
+                out.append((b["trade_en"], b.get("batch_no") or "", ar_date(b.get("expiry") or ""),
                             b.get("qty_units") or 0, label))
         return out
+
+    def _expiry_week_rows(self, bands, days=7):
+        """v6.63: صفوف قائمة الأسبوع — كل اللي انتهى بالفعل + اللي بينتهي
+        خلال days يوم، مرتب بالأقرب انتهاءً."""
+        limit = (date.today() + timedelta(days=days)).isoformat()
+        picked = []
+        for key, label in (("expired", "منتهية"), ("near", "قريبة"), ("far", "بعيدة")):
+            for b in bands[key]:
+                exp = (b.get("expiry") or "")[:10]
+                if not exp or exp > limit:
+                    continue
+                picked.append((exp, (b["trade_en"], b.get("batch_no") or "", ar_date(exp),
+                                     b.get("qty_units") or 0, label)))
+        picked.sort(key=lambda p: p[0])
+        return [p[1] for p in picked]
 
     def _expiry_print(self, title, rows):
         header = ("الصنف", "التشغيلة", "الانتهاء", "الكمية (وحدة)", "الحالة")
         totals = [("عدد التشغيلات", len(rows))]
-        self._choose_print_variant(title, header, rows, totals)
+        self._choose_print_variant(title, header, rows, totals, thermal=self._expiry_thermal)
+
+    def _expiry_thermal(self, title, header, rows, totals, subtitle, pharmacy):
+        """v6.63: قائمة الصلاحية على 80مم — الجدول بـ5 أعمدة كان بيتقص عند
+        42 حرف (الكمية والتاريخ كانوا بيضيعوا). كل تشغيلة سطرين قصيرين."""
+        W = 42
+        out = [(pharmacy or "")[:W], (title or "")[:W], report_tools._stamp(), "-" * W]
+        for r in rows:
+            name, batch, expiry, qty, status = (list(r) + [""] * 5)[:5]
+            out.append(("%s — %s" % (status, name))[:W])
+            out.append(("تشغيلة %s | %s | %s وحدة" % (batch or "-", expiry or "-", qty))[:W])
+        out.append("-" * W)
+        for k, v in (totals or []):
+            out.append(("%s: %s" % (k, v))[:W])
+        return out
 
     def show_expiry(self):
         """v6.62: تنبيهات الصلاحية — منتهية / خلال 3 شهور / خلال 6 شهور، وطباعة القائمة."""
         bands = self.db.expiry_report()
         near_d, far_d = bands["near_days"], bands["far_days"]
+        # v6.63: سطر واحد طويل كان بيلف وحش في أول الديالوج — بقى 3 سطور قصيرة
         lines = [
-            "الصلاحية — منتهية: %d تشغيلة  •  تنتهي خلال %d يوم: %d  •  خلال %d يوم: %d\n" % (
-                len(bands["expired"]), near_d, len(bands["near"]), far_d, len(bands["far"])),
+            "منتهية (اعزلها ولا تبعها): %d تشغيلة" % len(bands["expired"]),
+            "تنتهي خلال %d يوم: %d تشغيلة" % (near_d, len(bands["near"])),
+            "تنتهي خلال %d يوم: %d تشغيلة" % (far_d, len(bands["far"])),
         ]
         for key, title in (("expired", "منتهية — اعزلها ولا تبعها"),
                            ("near", "تنتهي خلال %d يوم" % near_d),
@@ -1755,7 +1805,7 @@ class CoreTabsMixin:
             lines.append("\n%s (%d):" % (title, len(bands[key])))
             for b in bands[key][:40]:
                 lines.append("- %s — تشغيلة %s تنتهي %s، الكمية %s وحدة" % (
-                    b["trade_en"], b["batch_no"], b["expiry"], b["qty_units"]))
+                    b["trade_en"], b["batch_no"], ar_date(b["expiry"]), b["qty_units"]))
             if len(bands[key]) > 40:
                 lines.append("… و%d أخرى — استخدم الطباعة للقائمة الكاملة." % (len(bands[key]) - 40))
         if not (bands["expired"] or bands["near"] or bands["far"]):
@@ -1765,10 +1815,10 @@ class CoreTabsMixin:
             self._expiry_print("تنبيهات الصلاحية", self._expiry_rows(bands))
 
         def _print_week():
-            today = date.today()
-            week = (today + timedelta(days=7)).isoformat()
-            rows = [r for r in self._expiry_rows(bands)
-                    if r[2] and (r[2] < today.isoformat() or r[2] <= week)]
+            # v6.63: الفلتر بقى على تاريخ الانتهاء الأصلي (ISO) مش على الخانة
+            # المنسّقة — كان بيقارن «11/11/2026» بـ«2026-12-08» فكان بيدخّل
+            # كل التشغيلات في قائمة الأسبوع. والترتيب بالأقرب انتهاءً.
+            rows = self._expiry_week_rows(bands, days=7)
             if not rows:
                 messagebox.showinfo("تنبيه", "لا يوجد شيء ينتهي هذا الأسبوع", parent=self)
                 return
@@ -2318,9 +2368,12 @@ class CoreTabsMixin:
         b_pay.clicked.connect(self.customer_pay_dialog)
         b_hist = PushButton("📜 سجل مشتريات العميل")
         b_hist.clicked.connect(self.customer_history_dialog)
+        b_led = PushButton("📊 كشف حساب")
+        b_led.clicked.connect(self.customer_ledger_dialog)
         top.addWidget(b_add)
         top.addWidget(b_pay)
         top.addWidget(b_hist)
+        top.addWidget(b_led)
         tab.addWidget(top_card)
 
         self.tree_cust = TableWidget()
@@ -2357,6 +2410,12 @@ class CoreTabsMixin:
         for key, lbl in [("name", "الاسم *"), ("phone", "الهاتف"), ("limit", "حد الائتمان (ج.م)"), ("notes", "ملاحظات")]:
             lay.addWidget(CaptionLabel(lbl))
             e = LineEdit()
+            if key == "limit":
+                # v6.63: الحد الافتراضي من إعدادات الصيدلية بيتحط هنا كقيمة
+                # مبدئية بس — بيتعدل قبل الحفظ، والعملاء القدام بحدّهم زي ما هو.
+                _dl = safe_float(self.db.get_setting("credit_default_limit", "0"))
+                if _dl > 0:
+                    e.setText("%.2f" % _dl)
             lay.addWidget(e)
             ents[key] = e
 
@@ -2407,3 +2466,173 @@ class CoreTabsMixin:
         if not rows:
             lines.append("لا توجد مشتريات مسجلة بعد.")
         messagebox.TextViewerDialog(self, "سجل مشتريات: %s" % c["name"], "\n".join(lines)).exec()
+
+    def customer_ledger_dialog(self):
+        """v6.63: كشف حساب العميل — كل حركة على الحساب برصيد جاري، مع مدى
+        تواريخ وطباعة (A4 / مختصر / 80مم) وتصدير CSV. للقراءة بس: مش
+        بيعدّل رصيد ولا بيعيد حسابه."""
+        c = self._selected_customer()
+        if not c:
+            return
+        win = QDialog(self)
+        win.setWindowTitle("كشف حساب: %s" % c["name"])
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        head.addWidget(StrongBodyLabel("من:"))
+        e_from = LineEdit()
+        e_from.setPlaceholderText("يوم/شهر/سنة")
+        e_from.setFixedWidth(130)
+        head.addWidget(e_from)
+        head.addWidget(StrongBodyLabel("إلى:"))
+        e_to = LineEdit()
+        e_to.setPlaceholderText("يوم/شهر/سنة")
+        e_to.setFixedWidth(130)
+        head.addWidget(e_to)
+        b_show = PrimaryPushButton("اعرض")
+        head.addWidget(b_show)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        lbl = BodyLabel("")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        tbl = TableWidget()
+        # v6.63: عرض الأعمدة مضبوط على أطول قيمة فعلية (تاريخ 10 خانات،
+        # «1,500.00 ج.م») — الأضيق من كده كان بيقص التاريخ والفلوس.
+        ui_theme.configure_table(
+            tbl, ("التاريخ", "الحركة", "المرجع", "مدين", "دائن", "الرصيد", "المستخدم"),
+            (125, 150, 170, 130, 130, 140, 105), stretch_cols=(1, 2), min_height=300)
+        lay.addWidget(tbl, 1)
+
+        state = {"data": None}
+
+        def _day(raw):
+            raw = (raw or "").strip()
+            if not raw:
+                return None
+            m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", raw)
+            if m:
+                d, mo, y = (int(x) for x in m.groups())
+                try:
+                    return date(y, mo, d).isoformat()
+                except ValueError:
+                    return None
+            return raw[:10]
+
+        def _kind_txt(r, warn_days):
+            k = r["kind"]
+            if k == "بيع آجل" and (r.get("date") or "")[:10]:
+                cut = (date.today() - timedelta(days=warn_days)).isoformat()
+                if r["date"][:10] < cut:
+                    k += " (متأخر)"
+            return k
+
+        def refresh():
+            try:
+                data = self.db.customer_ledger(c["id"], _day(e_from.text()), _day(e_to.text()))
+            except ValueError as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            state["data"] = data
+            ui_theme.set_table_rows(tbl, [
+                (ar_date(r["date"]), _kind_txt(r, data["warn_days"]), r["ref"] or "",
+                 money(r["debit"]) if r["debit"] else "", money(r["credit"]) if r["credit"] else "",
+                 money(r["balance"]), r["user"] or "")
+                for r in data["rows"]])
+            limit = data["credit_limit"]
+            txt = "الدين الحالي: %s" % money(data["stored_balance"])
+            if limit > 0:
+                txt += "  •  حد الائتمان: %s  •  المتاح: %s" % (
+                    money(limit), money(limit - data["stored_balance"]))
+            else:
+                txt += "  •  حد الائتمان: مفتوح (مفيش حد)"
+            if abs(data["gap"]) >= 0.01:
+                txt += "  •  فرق بين السجل والرصيد: %s — بيتعرض هنا ومش بيتم شطبه، راجع سجل الدفعات" % money(data["gap"])
+            lbl.setText(txt)
+
+        b_show.clicked.connect(refresh)
+
+        def _rows_for_print(data):
+            return [(ar_date(r["date"]), _kind_txt(r, data["warn_days"]), r["ref"] or "",
+                     money(r["debit"]) if r["debit"] else "",
+                     money(r["credit"]) if r["credit"] else "", money(r["balance"]))
+                    for r in data["rows"]]
+
+        def do_print():
+            data = state["data"]
+            if not data or not data["rows"]:
+                messagebox.showinfo("تنبيه", "لا توجد حركات في المدى المختار", parent=win)
+                return
+            header = ("التاريخ", "الحركة", "المرجع", "مدين", "دائن", "الرصيد")
+            totals = [("إجمالي المدين", money(data["total_debit"])),
+                      ("إجمالي الدائن", money(data["total_credit"])),
+                      ("الرصيد", money(data["closing"]))]
+            self._choose_print_variant("كشف حساب — %s" % c["name"], header,
+                                       _rows_for_print(data), totals,
+                                       thermal=self._ledger_thermal)
+
+        def do_csv():
+            data = state["data"]
+            if not data or not data["rows"]:
+                messagebox.showinfo("تنبيه", "لا توجد حركات في المدى المختار", parent=win)
+                return
+            path = messagebox.get_save_filename(
+                parent=win, initialfile="ledger_%s.csv" % c["id"],
+                filetypes=[("CSV", "*.csv")])
+            if not path:
+                return
+            try:
+                with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f)
+                    w.writerow(["التاريخ", "الحركة", "المرجع", "مدين", "دائن", "الرصيد", "المستخدم"])
+                    for row in _rows_for_print(data):
+                        w.writerow(list(row) + [""])
+                    w.writerow([])
+                    w.writerow(["إجمالي المدين", money(data["total_debit"])])
+                    w.writerow(["إجمالي الدائن", money(data["total_credit"])])
+                    w.writerow(["الرصيد", money(data["closing"])])
+            except OSError as e:
+                messagebox.showerror("خطأ", "تعذر حفظ الملف: %s" % e, parent=win)
+                return
+            messagebox.showinfo("تم", "تم تصدير كشف الحساب إلى:\n%s" % path, parent=win)
+
+        btns = QHBoxLayout()
+        b_pr = PushButton("🖨️ طباعة")
+        b_pr.clicked.connect(do_print)
+        b_csv = PushButton("📤 تصدير CSV")
+        b_csv.clicked.connect(do_csv)
+        b_close = PushButton("إغلاق")
+        b_close.clicked.connect(win.accept)
+        for b in (b_pr, b_csv):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        btns.addWidget(b_close)
+        lay.addLayout(btns)
+
+        refresh()
+        ui_theme.fit_dialog_widget(win, 1010, 640)
+        win.exec()
+
+    def _ledger_thermal(self, title, header, rows, totals, subtitle, pharmacy):
+        """v6.63: كشف الحساب على 80مم — حركتين سطرين لكل حركة بدل جدول
+        6 أعمدة بيتقص عند 42 حرف."""
+        W = 42
+        out = [(pharmacy or "")[:W], (title or "")[:W], report_tools._stamp(), "-" * W]
+        for r in rows:
+            date, kind, ref, debit, credit, bal = (list(r) + [""] * 6)[:6]
+            out.append(("%s  %s" % (date, kind))[:W])
+            tail = "مدين %s | دائن %s | رصيد %s" % (debit or "-", credit or "-", bal)
+            if ref:
+                tail = "%s — %s" % (ref, tail)
+            out.append(tail[:W])
+        out.append("-" * W)
+        for k, v in (totals or []):
+            out.append(("%s: %s" % (k, v))[:W])
+        return out
