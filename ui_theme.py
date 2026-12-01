@@ -11,7 +11,8 @@ import re
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QLayout, QSizePolicy
-from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QFontMetrics, QBrush
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase,
+                             QFontMetrics, QPalette)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -33,6 +34,8 @@ from qfluentwidgets import (
     CaptionLabel,
     BodyLabel,
     StrongBodyLabel,
+    SubtitleLabel,
+    TitleLabel,
     SmoothScrollArea,
     TableWidget,
     Theme,
@@ -243,7 +246,12 @@ def status_colors(kind, theme_name="light", accent="teal"):
         "success": (p["success"], p["success_bg"]),
         "warning": (p["warning"], p["warning_bg"]),
         "danger":  (p["danger"],  p["danger_bg"]),
-        "info":    (p["info"],    p["info_bg"]),
+        # v6.47: show_banner("...", "error") كان بياخد لون info لأنه مش في
+        # الجدول، فالأخطاء تفضل حمراء زي ما المفروض.
+        "error":   (p["danger"],  p["danger_bg"]),
+        # v6.47: the "جاهز" strip is plain text, not a colour signal. Only
+        # the status line is affected; red/green keep their meaning.
+        "info":    (p.get("text") or p["info"], p["info_bg"]),
         "muted":   (p["muted"],   p["row_alt"]),
     }
     return table.get(str(kind or "info"), table["info"])
@@ -382,6 +390,15 @@ def apply_qt_theme(app, theme_name="dark", accent="teal", font_scale=0, lazy=Tru
             f = QFont(fam, 10 + FONT_DELTA)
             f.setStyleStrategy(QFont.PreferAntialias)
             app.setFont(f)
+        except Exception:
+            pass
+        try:
+            # v6.47: tooltip كان بيطلع مستطيل أسود بنص غامق (ألوان palette
+            # قديمة بعد تبديل الثيم). بنثبّت لونين متقابلين دايماً.
+            tpal = app.palette()
+            tpal.setColor(QPalette.ToolTipBase, QColor(p["card_bg"]))
+            tpal.setColor(QPalette.ToolTipText, QColor(p["text"]))
+            app.setPalette(tpal)
         except Exception:
             pass
     # Arabic text right-to-left, English text left-to-right, app wide.
@@ -1140,6 +1157,20 @@ def _cap_row_heights(table, max_height=66):
             table.setRowHeight(r, 30)
 
 
+_ZERO_WIDTH = dict.fromkeys(
+    map(ord, "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c"
+              "\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"), None)
+
+
+def _tooltip_text(text):
+    """نص tooltip نظيف: بدون HTML ولا محارف اتجاه مخفية.
+
+    v6.47: كان بيظهر كمستطيل أسود فاضي لما النص كله محارف اتجاه أو مسافات،
+    دلوقتي أي نص فاضي بيتشال بالكامل بدل ما يترسم.
+    """
+    return _plain_text(text).translate(_ZERO_WIDTH).strip()
+
+
 def _plain_text(text):
     """Text without the small HTML some labels carry, for a tooltip."""
     try:
@@ -1161,16 +1192,34 @@ class _FieldTipFilter(QObject):
         return False
 
 
+def _tip_needed(widget, text):
+    """هل النص فعلاً مش باين كامل؟ (tooltip ملهوش لازمة لو النص ظاهر)."""
+    try:
+        fm = widget.fontMetrics()
+        avail = max(0, widget.width() - 18)
+        if avail and fm.horizontalAdvance(text) <= avail:
+            return False
+    except Exception:
+        return True
+    return True
+
+
 def _refresh_field_tip(widget):
     text = ""
     if isinstance(widget, QLineEdit):
         text = widget.text() or widget.placeholderText() or ""
     elif isinstance(widget, QLabel):
-        text = _plain_text(widget.text())
-    if not text:
-        return
-    if widget.toolTip() != text:
-        widget.setToolTip(text)
+        if widget.wordWrap():
+            text = ""
+        else:
+            text = _plain_text(widget.text())
+    tip = _tooltip_text(text)
+    # v6.47: tooltip بيتحط بس لما النص مش ظاهر، ويتشال لو النص فاضي
+    # (ده كان سبب المستطيل الأسود الفاضي فوق حقل خصم إضافي)
+    if tip and not _tip_needed(widget, tip):
+        tip = ""
+    if widget.toolTip() != tip:
+        widget.setToolTip(tip)
 
 
 def _fit_combo(cb, fm):
@@ -1192,11 +1241,19 @@ def _fit_combo(cb, fm):
                 pass
     try:
         if not getattr(cb, "_fit_tip_wired", False):
-            cb.currentTextChanged.connect(lambda t, c=cb: c.setToolTip(t or ""))
+            cb.currentTextChanged.connect(
+                lambda t, c=cb: c.setToolTip(_tooltip_text(t)))
             cb._fit_tip_wired = True
-        cb.setToolTip(cb.currentText() or "")
+        cb.setToolTip(_tooltip_text(cb.currentText()))
     except Exception:
         pass
+
+
+def _button_icon_color():
+    try:
+        return palette().get("text") or "#8a8f98"
+    except Exception:
+        return "#8a8f98"
 
 
 def install_text_fit(root):
@@ -1234,7 +1291,14 @@ def install_text_fit(root):
                             w.setMinimumHeight(need)
                     except Exception:
                         pass
-                w.setToolTip(plain)
+                # v6.47: كل عنوان رئيسي أو عنوان قسم على اليمين في كل الشاشات
+                if isinstance(w, (TitleLabel, SubtitleLabel, StrongBodyLabel)):
+                    try:
+                        w.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    except Exception:
+                        pass
+                # نص فاضي أو ظاهر كامل = بدون tooltip إطلاقاً
+                _refresh_field_tip(w)
             elif isinstance(w, QLineEdit):
                 if not getattr(w, "_fit_tip_wired", False):
                     flt = _FieldTipFilter(w)
@@ -1244,10 +1308,17 @@ def install_text_fit(root):
                 _refresh_field_tip(w)
             elif isinstance(w, QComboBox):
                 _fit_combo(w, fm)
-            else:
-                # qfluentwidgets' ComboBox is a button, not a QComboBox
-                if hasattr(w, "itemText") and hasattr(w, "currentText"):
-                    _fit_combo(w, fm)
+            elif hasattr(w, "itemText") and hasattr(w, "currentText"):
+                # qfluentwidgets' ComboBox is a button, not a QComboBox, so it
+                # must be handled before the button branch below
+                _fit_combo(w, fm)
+            elif hasattr(w, "setIcon") and hasattr(w, "text") and hasattr(w, "clicked"):
+                # v6.47: أيقونة مرسومة بدل الإيموجي، ونص الزر بدون الإيموجي
+                try:
+                    import ui_icons
+                    ui_icons.decorate_button(w, _button_icon_color())
+                except Exception:
+                    pass
         except Exception:
             continue
 
@@ -1472,6 +1543,10 @@ class _BidiFilter(QObject):
                 apply_text_direction(target)
                 if isinstance(target, QLineEdit):
                     self._watch(target)
+                # v6.47: أزرار بتتبني بعد كده كمان بتاخد أيقونة مرسومة
+                if hasattr(target, "clicked") and hasattr(target, "setIcon"):
+                    import ui_icons
+                    ui_icons.decorate_button(target, _button_icon_color())
             except Exception:
                 pass
         return False
