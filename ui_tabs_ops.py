@@ -6,6 +6,7 @@ Operations tabs mixin (PySide6-Fluent-Widgets):
   - Tab 8: AI Inventory Forecasting (التنبؤ الذكي)
 """
 import csv as _csv
+import re
 from datetime import date, timedelta
 
 from PySide6.QtCore import Qt
@@ -57,6 +58,8 @@ def _movers_text(rows, empty="—", limit=3):
     return "\n".join(parts) if parts else empty
 
 from database import DB, allowed_units, unit_label, unit_price
+import excel_export
+import report_tools
 import ui_dialogs as messagebox
 import ui_theme
 
@@ -137,6 +140,11 @@ class OpsTabsMixin:
         btns = QHBoxLayout()
         btns.setSpacing(8)
         for text, fn in [
+            ("📊 تصدير تقرير اليوم Excel", self.export_daily_xlsx),
+            ("📊 تصدير الأكثر مبيعاً Excel", self.export_best_xlsx),
+            ("📊 تصدير قيمة المخزون Excel", self.export_inventory_xlsx),
+            ("🖨️ طباعة تقرير اليوم", self.print_daily_report),
+            ("🖨️ طباعة المخزون", self.print_inventory),
             ("📥 تصدير تقرير اليوم CSV", self.export_daily_csv),
             ("📥 تصدير الأكثر مبيعاً CSV", self.export_best_csv),
             ("📥 تصدير قيمة المخزون CSV", self.export_inventory_csv),
@@ -1152,6 +1160,154 @@ class OpsTabsMixin:
             w.writerow(header)
             w.writerows(rows)
         messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
+
+    # ---------- Excel export + print variants (v6.43) ----------
+    _PAY_AR = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل"}
+
+    def _export_xlsx(self, filename, sheets):
+        """Write a real .xlsx (not a renamed CSV) through excel_export."""
+        path = messagebox.get_save_filename(
+            parent=self, initialfile=filename, filetypes=[("Excel", "*.xlsx")])
+        if not path:
+            return
+        if not str(path).lower().endswith(".xlsx"):
+            path = str(path) + ".xlsx"
+        try:
+            excel_export.write_xlsx(path, sheets)
+        except Exception as e:
+            messagebox.showerror("خطأ", "تعذر التصدير إلى Excel: %s" % e, parent=self)
+            return
+        messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
+
+    def _daily_data(self):
+        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        sales = [s for s in self.db.sales_on(day) if s.get("status") == "completed"]
+        rep = self.db.report_daily(day)
+        return day, sales, rep
+
+    def export_daily_xlsx(self):
+        try:
+            day, sales, rep = self._daily_data()
+        except ValueError as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+            return
+        inv_rows = [(s["invoice_no"], s["date"], s["cashier"], float(s["total"] or 0),
+                     self._PAY_AR.get(s.get("payment_method"), s.get("payment_method") or ""),
+                     s.get("status") or "")
+                    for s in sales]
+        summary = [("عدد الفواتير", str(rep.get("count") or 0)),
+                   ("إجمالي المبيعات", float(rep.get("total") or 0)),
+                   ("نقدي", float(rep.get("cash") or 0)),
+                   ("كارت", float(rep.get("card") or 0)),
+                   ("محفظة", float(rep.get("wallet") or 0)),
+                   ("آجل", float(rep.get("credit") or 0)),
+                   ("الربح", float(rep.get("profit") or 0))]
+        self._export_xlsx(excel_export.default_name("daily_sales", day), [
+            {"name": "ملخص", "title": "ملخص تقرير اليوم %s" % day,
+             "header": ("البند", "القيمة"), "rows": summary,
+             "widths": (30, 18), "money_cols": (1,)},
+            {"name": "الفواتير", "title": "فواتير %s" % day,
+             "header": ("فاتورة", "التاريخ", "الكاشير", "الإجمالي", "الدفع", "الحالة"),
+             "rows": inv_rows, "widths": (16, 14, 20, 14, 12, 12), "money_cols": (3,)},
+        ])
+
+    def export_best_xlsx(self):
+        day = self.e_rep_date.text().strip() or date.today().isoformat()
+        try:
+            rows = [(b["trade_en"], int(b["units"] or 0), float(b["total"] or 0))
+                    for b in self.db.report_best_sellers(day)]
+        except ValueError as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+            return
+        self._export_xlsx(excel_export.default_name("best_sellers", day), [
+            {"name": "الأكثر مبيعاً", "title": "الأكثر مبيعاً — %s" % day,
+             "header": ("الدواء", "الكمية المباعة (وحدة)", "الإجمالي"),
+             "rows": rows, "widths": (42, 22, 16), "money_cols": (2,)},
+        ])
+
+    def export_inventory_xlsx(self):
+        rows, tc, ts = self.db.report_inventory_value()
+        data = [(r["trade_en"], int(r["units"] or 0), float(r["cost_value"] or 0),
+                 float(r["sell_value"] or 0)) for r in rows]
+        self._export_xlsx(excel_export.default_name("inventory_value"), [
+            {"name": "قيمة المخزون", "title": "قيمة المخزون",
+             "header": ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع"),
+             "rows": data, "widths": (42, 12, 18, 18), "money_cols": (2, 3)},
+            {"name": "الإجمالي", "title": "الإجمالي",
+             "header": ("البند", "القيمة"),
+             "rows": [("عدد الأصناف", str(len(rows))),
+                      ("الإجمالي بالتكلفة", float(tc or 0)),
+                      ("الإجمالي بسعر البيع", float(ts or 0))],
+             "widths": (30, 18), "money_cols": (1,)},
+        ])
+
+    def _choose_print_variant(self, title, header, rows, totals=None, subtitle=""):
+        """A4 / مختصر / 80mm — the three variants the pharmacy asked for."""
+        win = QDialog(self)
+        win.setWindowTitle("طباعة — %s" % title)
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 460, 240)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(StrongBodyLabel("اختر صيغة الطباعة:"))
+        lay.addWidget(CaptionLabel("%s — %s" % (title, len(rows) or 0)))
+
+        def do_a4():
+            ok, msg = report_tools.print_a4(self, title, header, rows, totals, subtitle)
+            win.accept()
+            messagebox.showinfo("الطباعة", msg, parent=self)
+
+        def do_brief():
+            ok, msg = report_tools.print_a4(self, title, header, [], totals, subtitle)
+            win.accept()
+            messagebox.showinfo("الطباعة", msg, parent=self)
+
+        def do_80mm():
+            lines = report_tools.thermal_lines(title, header, rows, totals, subtitle)
+            ok, msg, path = self._print_lines(
+                lines, "report_%s.txt" % re.sub(r"[^0-9A-Za-z]+", "_", title)[:40])
+            win.accept()
+            messagebox.showinfo("الطباعة", msg if ok else "حُفظ في:\n%s\n%s" % (path, msg), parent=self)
+
+        for text, fn in (("🖨️ A4 كامل", do_a4), ("🧾 مختصر (الإجماليات)", do_brief),
+                         ("🧻 80 مم (حراري)", do_80mm)):
+            b = PushButton(text)
+            b.clicked.connect(fn)
+            lay.addWidget(b)
+        b_close = PushButton("إغلاق")
+        b_close.clicked.connect(win.accept)
+        lay.addWidget(b_close, 0, Qt.AlignLeft)
+        win.exec()
+
+    def print_daily_report(self):
+        try:
+            day, sales, rep = self._daily_data()
+        except ValueError as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+            return
+        header = ("فاتورة", "الكاشير", "الإجمالي", "الدفع")
+        rows = [(s["invoice_no"], s["cashier"], money(s["total"]),
+                 self._PAY_AR.get(s.get("payment_method"), s.get("payment_method") or ""))
+                for s in sales]
+        totals = [("عدد الفواتير", rep.get("count") or 0),
+                  ("الإجمالي", money(rep.get("total") or 0)),
+                  ("نقدي", money(rep.get("cash") or 0)),
+                  ("كارت", money(rep.get("card") or 0)),
+                  ("محفظة", money(rep.get("wallet") or 0)),
+                  ("آجل", money(rep.get("credit") or 0)),
+                  ("الربح", money(rep.get("profit") or 0))]
+        self._choose_print_variant("تقرير اليوم", header, rows, totals, subtitle=day)
+
+    def print_inventory(self):
+        rows, tc, ts = self.db.report_inventory_value()
+        header = ("الدواء", "الوحدات", "قيمة التكلفة", "قيمة البيع")
+        data = [(r["trade_en"], r["units"], money(r["cost_value"] or 0), money(r["sell_value"] or 0))
+                for r in rows]
+        totals = [("عدد الأصناف", len(rows)), ("الإجمالي بالتكلفة", money(tc)),
+                  ("الإجمالي بسعر البيع", money(ts))]
+        self._choose_print_variant("قيمة المخزون", header, data, totals)
 
     def export_daily_csv(self):
         day = self.e_rep_date.text().strip() or date.today().isoformat()
