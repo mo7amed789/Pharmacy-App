@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from qfluentwidgets import (
     CaptionLabel, CardWidget, CheckBox, ComboBox, LineEdit, PrimaryPushButton,
-    PushButton, SearchLineEdit, StrongBodyLabel, TableWidget, BodyLabel,
+    PushButton, PlainTextEdit, SearchLineEdit, StrongBodyLabel, TableWidget, BodyLabel,
 )
 
 import delivery
@@ -47,6 +47,12 @@ class DeliveryTabsMixin:
             self.cb_dlv_status.addItem(delivery.AR_STATUS[k], userData=k)
         self.cb_dlv_status.currentIndexChanged.connect(lambda _i: self.dlv_refresh())
         top.addWidget(self.cb_dlv_status)
+        b_new = PrimaryPushButton("➕ طلب جديد")
+        b_new.clicked.connect(self.dlv_new_order)
+        top.addWidget(b_new)
+        b_slip = PushButton("🖨️ إيصال الطلبية")
+        b_slip.clicked.connect(self.dlv_print_selected)
+        top.addWidget(b_slip)
         b_ref = PushButton("🔄 تحديث")
         b_ref.clicked.connect(self.dlv_refresh)
         top.addWidget(b_ref)
@@ -295,3 +301,205 @@ class DeliveryTabsMixin:
         delivery.set_driver_active(self.db, d["id"], not bool(d["active"]),
                                    user=self.username)
         self.dlv_refresh_drivers()
+
+    # ------------------------------------------------------------ طلب جديد
+    def _dlv_drug_search(self, text, limit=8):
+        t = (text or "").strip()
+        if len(t) < 2:
+            return []
+        pat = "%" + t + "%"
+        rows = self.db.conn.execute(
+            "SELECT id, trade_ar, trade_en, sell_price FROM drugs"
+            " WHERE (" + delivery._NORM_COL("trade_ar") + " LIKE ?"
+            "    OR " + delivery._NORM_COL("trade_en") + " LIKE ?)"
+            "   AND COALESCE(active,1)=1 ORDER BY trade_ar LIMIT ?",
+            (pat, pat, limit)).fetchall()
+        return [{"drug_id": r["id"],
+                 "name": r["trade_ar"] or r["trade_en"] or "",
+                 "price": float(r["sell_price"] or 0)} for r in rows]
+
+    def dlv_new_order(self):
+        win = QDialog(self)
+        win.setWindowTitle("طلبية دليفري جديدة")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(6)
+
+        lay.addWidget(StrongBodyLabel("١) الزق رسالة الواتساب زي ما هي:"))
+        paste = PlainTextEdit()
+        paste.setPlaceholderText("مثال:\n2 بانادول 500\n1 فولتارين\nتليفون 01098765432\nالعنوان: شارع ...")
+        paste.setFixedHeight(110)
+        lay.addWidget(paste)
+
+        fields = {}
+        row_f = QHBoxLayout()
+        for key, lbl, w in (("name", "العميل", 150), ("phone", "التليفون", 130),
+                            ("area", "المنطقة", 110), ("address", "العنوان", 220)):
+            col = QVBoxLayout()
+            col.addWidget(CaptionLabel(lbl))
+            e = LineEdit()
+            e.setFixedWidth(w)
+            col.addWidget(e)
+            row_f.addLayout(col)
+            fields[key] = e
+        lay.addLayout(row_f)
+
+        items = []          # [{"drug_id","name","price","qty"}]
+        lbl_items = CaptionLabel("٢) الأصناف: مفيش حاجة لسه.")
+        lay.addWidget(lbl_items)
+        tree = TableWidget()
+        ui_theme.configure_table(tree, ("الصنف", "الكمية × السعر", "الإجمالي"),
+                                 (250, 140, 130), stretch_cols=(0,), min_height=150)
+        lay.addWidget(tree, 1)
+
+        def redraw():
+            ui_theme.set_table_rows(tree, [
+                (it["name"], "%g × %.2f" % (it["qty"], it["price"]),
+                 "%.2f" % (it["qty"] * it["price"])) for it in items])
+            total = sum(it["qty"] * it["price"] for it in items)
+            lbl_items.setText("٢) الأصناف (%d) — الإجمالي %.2f ج.م" % (len(items), total))
+
+        def add_item(drug_id, name, price, qty=1):
+            for it in items:
+                if it["drug_id"] == drug_id:
+                    it["qty"] += qty
+                    redraw()
+                    return
+            items.append({"drug_id": drug_id, "name": name,
+                          "price": float(price), "qty": max(1, int(qty))})
+            redraw()
+
+        def analyse():
+            parsed = delivery.parse_whatsapp(paste.toPlainText(), self.db)
+            if parsed["phone"] and not fields["phone"].text().strip():
+                fields["phone"].setText(parsed["phone"])
+            if parsed["address"] and not fields["address"].text().strip():
+                fields["address"].setText(parsed["address"])
+            added = 0
+            for it in parsed["items"]:
+                best = it["suggestions"][0] if it["suggestions"] else None
+                if best:
+                    add_item(best["drug_id"], best["name"], best["price"], it["qty"])
+                    added += 1
+            left = parsed["unmatched"]
+            msg = "اتقرأ %d صنف من الرسالة." % added
+            if left:
+                msg += "\n\nسطور مش لاقي لها صنف (اتنسخت زي ما هي — ضيفها بإيدك):\n" + \
+                       "\n".join("- " + l for l in left[:8])
+            self._dlv_info(msg, title="تحليل الرسالة")
+
+        b_an = PushButton("🔍 حلّل الرسالة")
+        b_an.clicked.connect(analyse)
+        lay.addWidget(b_an)
+
+        lay.addWidget(StrongBodyLabel("٣) ضيف صنف بإيدك (بحث بالاسم):"))
+        row_a = QHBoxLayout()
+        e_search = SearchLineEdit()
+        e_search.setPlaceholderText("اسم الدوا...")
+        row_a.addWidget(e_search, 1)
+        e_qty = LineEdit()
+        e_qty.setText("1")
+        e_qty.setFixedWidth(50)
+        row_a.addWidget(e_qty)
+        b_add = PushButton("➕ أضف")
+        row_a.addWidget(b_add)
+        b_del = PushButton("➖ شيل المحدد")
+        row_a.addWidget(b_del)
+        lay.addLayout(row_a)
+        lbl_hint = CaptionLabel("")
+        lay.addWidget(lbl_hint)
+
+        def do_add():
+            hits = self._dlv_drug_search(e_search.text())
+            if not hits:
+                lbl_hint.setText("مفيش صنف بالاسم ده — جرّب جزء من الاسم.")
+                return
+            h = hits[0]
+            add_item(h["drug_id"], h["name"], h["price"], safe_float(e_qty.text()) or 1)
+            lbl_hint.setText("اتضاف: %s (%.2f)" % (h["name"], h["price"]))
+            e_search.clear()
+
+        b_add.clicked.connect(do_add)
+        e_search.returnPressed.connect(do_add)
+
+        def do_del():
+            idx = ui_theme.selected_row_index(tree)
+            if idx is None or idx >= len(items):
+                return
+            items.pop(idx)
+            redraw()
+
+        b_del.clicked.connect(do_del)
+
+        row_p = QHBoxLayout()
+        row_p.addWidget(CaptionLabel("الدفع:"))
+        cb_pay = ComboBox()
+        cb_pay.addItem("كاش عند التسليم", userData="cod")
+        cb_pay.addItem("مدفوع مقدماً", userData="prepaid")
+        row_p.addWidget(cb_pay)
+        row_p.addStretch(1)
+        lay.addLayout(row_p)
+
+        def save():
+            if not items:
+                self._dlv_err("الطلبية فاضية — ضيف صنف واحد على الأقل.")
+                return
+            fee = delivery.default_fee(self.db)   # مجاني = 0، مفيش سطر رسوم
+            try:
+                oid = delivery.create_order(
+                    self.db,
+                    [{"drug_id": it["drug_id"], "qty_units": int(it["qty"]),
+                      "qty_display": it["qty"], "unit_price": it["price"],
+                      "line_total": it["qty"] * it["price"], "free_text": ""}
+                     for it in items],
+                    customer_name=fields["name"].text().strip(),
+                    phone=fields["phone"].text().strip(),
+                    address=fields["address"].text().strip(),
+                    area=fields["area"].text().strip(),
+                    delivery_fee=fee,
+                    payment_mode=cb_pay.currentData() or "cod",
+                    entered_by=self.username)
+            except (ValueError, Exception) as e:
+                self._dlv_err(str(e))
+                return
+            win.accept()
+            self.dlv_refresh()
+            o = delivery.get_order(self.db, oid)
+            from PySide6.QtWidgets import QMessageBox
+            ask = QMessageBox.question(
+                self, "تم", "الطلبية %s اتسجلت.\nتحب تطبع الإيصال دلوقتي؟" % o["order_no"],
+                QMessageBox.Yes | QMessageBox.No)
+            if ask == QMessageBox.Yes:
+                self._dlv_print_order(o)
+
+        b_save = PrimaryPushButton("💾 حفظ الطلبية")
+        b_save.clicked.connect(save)
+        lay.addWidget(b_save)
+        redraw()
+        ui_theme.fit_dialog_widget(win, 820, 640)
+        win.exec()
+
+    # ------------------------------------------------------------ طباعة
+    def dlv_print_selected(self):
+        idx = ui_theme.selected_row_index(self.tree_dlv)
+        st = self.cb_dlv_status.currentData() if hasattr(self, "cb_dlv_status") else ""
+        rows = delivery.list_orders(self.db, status=st or None)
+        if idx is None or idx >= len(rows):
+            self._dlv_info("اختار طلبية من الجدول الأول.")
+            return
+        self._dlv_print_order(rows[idx])
+
+    def _dlv_print_order(self, order):
+        try:
+            import delivery_slip
+            items = delivery.order_items(self.db, order["id"])
+            ok, msg = delivery_slip.print_slip(self, order, items)
+        except Exception as e:
+            self._dlv_err("تعذرت الطباعة: %s" % e)
+            return
+        if ok:
+            self._dlv_info(msg, title="تم")
+        else:
+            self._dlv_info(msg, title="الطباعة")
