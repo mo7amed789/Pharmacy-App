@@ -114,7 +114,7 @@ class SystemTabsMixin:
             hbtns.addWidget(b)
         hbtns.addStretch(1)
         hl.addLayout(hbtns)
-        hl.addWidget(CaptionLabel("1) شغّل الهوت سبوت  2) اتصل به من الموبايل  3) افتح الرابط  4) أدخل PIN."))
+        hl.addWidget(CaptionLabel("١ - شغّل الهوت سبوت    ٢ - اتصل به من الموبايل    ٣ - افتح الرابط    ٤ - أدخل PIN."))
         tab.addWidget(hcard)
 
         # Server Status & PIN Card
