@@ -43,6 +43,7 @@ from ui_login import LoginWindow, force_password_change_dialog
 from ui_tabs_core import CoreTabsMixin
 from ui_tabs_ops import OpsTabsMixin
 from ui_tabs_system import SystemTabsMixin
+from ui_delivery import DeliveryTabsMixin
 from ui_master_data import MasterDataMixin
 import ui_theme
 
@@ -52,7 +53,8 @@ except Exception:
     receipt_printer = None
 
 
-class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentWindow):
+class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
+          DeliveryTabsMixin, FluentWindow):
     """Main FluentWindow application shell combining all pharmacy tabs."""
 
     _ui_signal = Signal(object)
@@ -103,7 +105,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.68 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.69 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -162,6 +164,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin, FluentW
             (6, FluentIcon.DATE_TIME, "الخزنة والورديات", self.build_cash, NavigationItemPosition.TOP),
             (8, FluentIcon.ROBOT, "التنبؤ الذكي", self.build_ai, NavigationItemPosition.TOP),
             (9, FluentIcon.PHONE, "الموبايل والطباعة", self.build_mobile, NavigationItemPosition.TOP),
+            (10, FluentIcon.SEND, "الدليفري", self.build_delivery, NavigationItemPosition.TOP),
             (7, FluentIcon.SETTING, "الإعدادات", self.build_settings, NavigationItemPosition.BOTTOM),
         ]
         hidden = set(self.hidden_tabs())
