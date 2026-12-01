@@ -55,7 +55,7 @@ class UpdaterTestBase(unittest.TestCase):
         # HTTP وهمي
         self._real_json, self._real_bytes = updater._http_json, updater._http_bytes
         updater._http_json = lambda url, timeout=20: FAKE_LATEST_COMMIT
-        updater._http_bytes = lambda url, timeout=120: self.zip_bytes
+        updater._http_bytes = lambda url, **kw: self.zip_bytes
         self.zip_bytes = b""
         self.addCleanup(self._restore_http)
 

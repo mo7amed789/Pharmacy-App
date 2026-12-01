@@ -44,19 +44,69 @@ CHECK_INTERVAL_MS = 60 * 60 * 1000
 SNOOZE_SECONDS = 24 * 60 * 60
 
 
+def _valid_sha(text):
+    sha = str(text or "").strip()
+    return sha if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha) else ""
+
+
+def _sha_from_git_dir(git_dir):
+    """HEAD's SHA read straight from the .git folder, without git.exe.
+
+    v6.46: on a Windows machine without git on PATH the old code returned ""
+    even for a real checkout, so the app kept offering an update that the user
+    had already pulled.
+    """
+    head_path = os.path.join(git_dir, "HEAD")
+    try:
+        with open(head_path, "r", encoding="utf-8", errors="replace") as f:
+            head = f.read().strip()
+    except OSError:
+        return ""
+    sha = _valid_sha(head)
+    if sha:
+        return sha
+    if not head.startswith("ref:"):
+        return ""
+    ref = head.split(":", 1)[1].strip()
+    try:
+        with open(os.path.join(git_dir, *ref.split("/")), "r", encoding="utf-8",
+                  errors="replace") as f:
+            sha = _valid_sha(f.read())
+        if sha:
+            return sha
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(git_dir, "packed-refs"), "r", encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or line.startswith("^"):
+                    continue
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    return _valid_sha(parts[0])
+    except OSError:
+        pass
+    return ""
+
+
 def local_git_sha(base_dir=None):
     """Identify an actual checkout, never pretend a remote SHA is installed."""
     base_dir = base_dir or os.path.dirname(os.path.abspath(__file__))
-    if not os.path.exists(os.path.join(base_dir, ".git")):
+    git_dir = os.path.join(base_dir, ".git")
+    if not os.path.exists(git_dir):
         return ""
     try:
         out = subprocess.run(["git", "-C", base_dir, "rev-parse", "HEAD"],
                              capture_output=True, text=True, timeout=5,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        sha = out.stdout.strip()
-        return sha if out.returncode == 0 and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha) else ""
+        sha = _valid_sha(out.stdout)
+        if out.returncode == 0 and sha:
+            return sha
     except (OSError, subprocess.SubprocessError):
-        return ""
+        pass
+    return _sha_from_git_dir(git_dir)
 
 
 def _sys(db, level, event, message="", detail=""):
@@ -103,6 +153,14 @@ PRESERVE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".log", ".pem", ".bak",
 
 MAX_CODE_BACKUPS = 3
 
+# v6.46: a download that never finishes is what looked like a frozen program.
+# The whole download has a deadline, every socket read has its own, and the
+# user can cancel between chunks.
+HTTP_DEADLINE = 45          # ثانية — أقصى مدة لتنزيل ملف التحديث كامل
+HTTP_READ_TIMEOUT = 15      # ثانية — أقصى انتظار لقراءة جزء واحد
+CHUNK_SIZE = 65536
+ZIP_URL_TEMPLATE = "https://codeload.github.com/%s/%s/zip/%s"
+
 UA = "Pharmacy-App-Updater/1.0 (+https://github.com/%s/%s)" % (REPO_OWNER, REPO_NAME)
 
 
@@ -126,14 +184,57 @@ def _http_json(url, timeout=20):
         raise UpdateError("تعذر الاتصال بـ GitHub: %s" % e)
 
 
-def _http_bytes(url, timeout=120):
+def _http_bytes(url, timeout=HTTP_READ_TIMEOUT, deadline=HTTP_DEADLINE,
+                on_progress=None, cancel=None):
+    """ينزّل ملفاً كاملاً مع مهلة إجمالية وتقدّم وإمكانية إلغاء.
+
+    v6.46: قراءة واحدة كانت تنتظر 120 ثانية بلا أي تقدّم ولا إلغاء، فبدا
+    البرنامج كأنه علّق. الآن كل جزء يُقرأ على حدة، والقراءة تتوقف عند
+    انتهاء المهلة أو عند طلب الإلغاء برسالة عربية واضحة.
+    """
     req = urllib.request.Request(url, headers={"User-Agent": UA})
+    started = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            chunks = []
+            got = 0
+            while True:
+                if cancel is not None and cancel():
+                    raise UpdateError("أُلغي التحديث — لم يتغيّر أي ملف")
+                if deadline and (time.time() - started) > deadline:
+                    raise UpdateError(
+                        "انتهت مهلة تنزيل التحديث (%d ثانية) — تحقق من الاتصال "
+                        "بالإنترنت وحاول مرة أخرى" % int(deadline))
+                # read1 يعيد ما وصل فعلاً بدل ما يستنى امتلاء المخزن،
+                # فالمهلة والإلغاء بيتنفذوا في وقتهم
+                reader = getattr(resp, "read1", None) or resp.read
+                chunk = reader(CHUNK_SIZE)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                got += len(chunk)
+                if on_progress is not None:
+                    try:
+                        on_progress(got, total)
+                    except Exception:
+                        pass
+            return b"".join(chunks)
     except urllib.error.HTTPError as e:
         raise UpdateError("فشل تنزيل التحديث: HTTP %d" % e.code)
-    except (urllib.error.URLError, OSError) as e:
+    except urllib.error.URLError as e:
+        reason = getattr(e, "reason", e)
+        if "timed out" in str(reason).lower():
+            raise UpdateError("انتهت مهلة الاتصال بـ GitHub — تحقق من الإنترنت "
+                              "وحاول مرة أخرى")
+        raise UpdateError("تعذر الاتصال بـ GitHub: %s" % reason)
+    except OSError as e:
+        if "timed out" in str(e).lower():
+            raise UpdateError("انتهت مهلة تنزيل التحديث — تحقق من الاتصال "
+                              "بالإنترنت وحاول مرة أخرى")
         raise UpdateError("فشل تنزيل التحديث: %s" % e)
 
 
@@ -203,13 +304,38 @@ def _preserved(rel):
     return False
 
 
-def apply_update(db, base_dir, sha, progress=None):
+def apply_update(db, base_dir, sha, progress=None, cancel=None, deadline=HTTP_DEADLINE):
     """ينزّل commit بعينه ويثبّته فوق مجلد البرنامج.
+
+    progress(phase, done, total) حيث phase = "download" أو "install"،
+    و cancel() ترجع True عند طلب الإلغاء (يتوقف التنزيل أو النسخ فوراً
+    وتُسترجع الملفات المستبدلة).
 
     يرجع (عدد الملفات المحدّثة, مجلد نسخة الرجوع). يرفع UpdateError
     برسالة عربية واضحة عند أي فشل، مع استرجاع الملفات المستبدلة."""
-    blob = _http_bytes("https://codeload.github.com/%s/%s/zip/%s"
-                       % (REPO_OWNER, REPO_NAME, sha))
+
+    def report(phase, done, total):
+        if progress is None:
+            return
+        try:
+            progress(phase, done, total)
+        except TypeError:
+            try:
+                progress(done, total)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def cancelled():
+        return bool(cancel is not None and cancel())
+
+    if cancelled():
+        raise UpdateError("أُلغي التحديث — لم يتغيّر أي ملف")
+
+    blob = _http_bytes(ZIP_URL_TEMPLATE % (REPO_OWNER, REPO_NAME, sha),
+                       deadline=deadline, cancel=cancel,
+                       on_progress=lambda got, total: report("download", got, total))
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
     except zipfile.BadZipFile:
@@ -248,7 +374,12 @@ def apply_update(db, base_dir, sha, progress=None):
                 shutil.copy2(dest, bak)
                 replaced.append(rel)
         updated = 0
+        total_files = len(files)
+        report("install", 0, total_files)
         for full, rel in files:
+            if cancelled():
+                _rollback(base_dir, rollback_dir, replaced)
+                raise UpdateError("أُلغي التحديث — استُرجعت الملفات كما كانت")
             dest = os.path.join(base_dir, *rel.split("/"))
             os.makedirs(os.path.dirname(dest) or base_dir, exist_ok=True)
             try:
@@ -258,8 +389,7 @@ def apply_update(db, base_dir, sha, progress=None):
                 raise UpdateError("تعذر استبدال %s (%s) — استُرجعت النسخة القديمة "
                                   "كاملة. أغلق البرنامج وحاول مجدداً" % (rel, e))
             updated += 1
-            if progress:
-                progress(updated, len(files))
+            report("install", updated, total_files)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
