@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QVBoxLayout,
 )
 from qfluentwidgets import (
@@ -1815,6 +1816,73 @@ class SystemTabsMixin:
         lay.addLayout(btns)
         win.show()
 
+    def _update_progress_open(self):
+        """نافذة تقدّم حقيقية للتحديث: النسبة، المرحلة، وزر إلغاء (v6.46).
+
+        قبل كده كان فيه سطر واحد "جاري التنزيل" بلا نسبة ولا إلغاء، فأي
+        اتصال بطيء كان يخلي البرنامج يبان كأنه علّق.
+        """
+        win = QDialog(self)
+        win.setWindowTitle("تحديث البرنامج")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        ui_theme.fit_dialog_widget(win, 470, 230)
+        win.setModal(True)
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        lbl_phase = BodyLabel("جارٍ تنزيل التحديث...")
+        lbl_phase.setWordWrap(True)
+        lay.addWidget(lbl_phase)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(True)
+        lay.addWidget(bar)
+        lbl_detail = CaptionLabel("")
+        lbl_detail.setWordWrap(True)
+        lay.addWidget(lbl_detail)
+        lay.addStretch(1)
+
+        state = {"cancel": threading.Event(), "closed": False}
+        row = QHBoxLayout()
+        b_cancel = PushButton("إلغاء التحديث")
+        b_close = PushButton("إغلاق")
+        b_close.setVisible(False)
+
+        def ask_cancel():
+            if state["cancel"].is_set():
+                return
+            if not messagebox.askyesno(
+                    "إلغاء التحديث",
+                    "إلغاء التنزيل الآن؟ لن يتغيّر أي ملف في البرنامج.",
+                    parent=win):
+                return
+            state["cancel"].set()
+            lbl_phase.setText("جارٍ الإلغاء... انتظر لحظة")
+            bar.setEnabled(False)
+            b_cancel.setEnabled(False)
+
+        b_cancel.clicked.connect(ask_cancel)
+        b_close.clicked.connect(win.accept)
+        row.addWidget(b_cancel)
+        row.addStretch(1)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+
+        def close_later():
+            state["closed"] = True
+            b_cancel.setVisible(False)
+            b_close.setVisible(True)
+            win.accept()
+
+        win._update_state = state
+        win._update_ui = dict(phase=lbl_phase, bar=bar, detail=lbl_detail,
+                              cancel=b_cancel, close=b_close,
+                              finish=close_later)
+        return win
+
     def update_apply_now(self):
         import cloud_sync
         import updater
@@ -1849,24 +1917,75 @@ class SystemTabsMixin:
         base_dir = BASE
         sha = latest["sha"]
 
+        # v6.46: نافذة تقدّم حقيقية مع إلغاء، بدل سطر واحد بلا نسبة
+        win = self._update_progress_open()
+        bits = win._update_ui
+        state = win._update_state
+        win.show()
+        last_pct = {"value": -1}
+
+        def progress(phase, done, total):
+            if phase == "download":
+                pct = int(done * 100 / total) if total else -1
+                if pct >= 0 and pct == last_pct["value"]:
+                    return
+                last_pct["value"] = pct
+                text = "جارٍ تنزيل التحديث..."
+                detail = ("%.1f من %.1f ميجابايت" % (done / 1048576.0, total / 1048576.0)
+                          if total else "%.1f ميجابايت" % (done / 1048576.0))
+            else:
+                pct = int(done * 100 / max(1, total))
+                if pct == last_pct["value"]:
+                    return
+                last_pct["value"] = pct
+                text = "جارٍ تثبيت الملفات..."
+                detail = "%d من %d ملف" % (done, total)
+
+            def paint():
+                try:
+                    bits["phase"].setText(text)
+                    if pct >= 0:
+                        bits["bar"].setValue(pct)
+                    bits["detail"].setText(detail)
+                except Exception:
+                    pass
+            self._ui_post(paint)
+
         def work():
             db = DB(path=db_path, init=False)
             try:
-                return updater.apply_update(db, base_dir, sha)
+                return updater.apply_update(db, base_dir, sha, progress=progress,
+                                            cancel=state["cancel"].is_set)
             finally:
                 db.close()
 
         def done(result, error):
             def ui():
                 self._update_installing = False
+                try:
+                    bits["finish"]()
+                except Exception:
+                    pass
+                was_cancelled = state["cancel"].is_set()
                 if error is None:
                     self._pending_update = None
                     self._update_restart_required = True
                 self._refresh_update_ui({"status": "up_to_date"} if error is None else None)
                 if error is not None:
                     self.db.syslog("error", "updater", "update_failed", str(error))
+                    if was_cancelled:
+                        self.show_banner("⏹️ أُلغي التحديث — لم يتغيّر أي ملف", "info")
+                        messagebox.showinfo(
+                            "أُلغي التحديث",
+                            "تم إلغاء التحديث، ولم يتغيّر أي ملف في البرنامج.",
+                            parent=self)
+                        return
                     self.show_banner("❌ فشل تثبيت التحديث", "error")
-                    messagebox.showerror("فشل التحديث", str(error), parent=self)
+                    messagebox.showerror(
+                        "فشل التحديث",
+                        "%s\n\nلم يتغيّر أي ملف. جرّب مرة أخرى، ولو تكرر نفس "
+                        "الخطأ استخدم git pull يدوياً." % error,
+                        parent=self)
                     return
                 updated, _rollback = result
                 self.show_banner("✅ تم تثبيت التحديث — أعد تشغيل البرنامج", "success")
