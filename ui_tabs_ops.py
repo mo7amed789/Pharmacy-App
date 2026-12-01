@@ -1595,9 +1595,12 @@ class OpsTabsMixin:
         b_close.clicked.connect(self.close_shift_dialog)
         b_leave = PushButton("مغادرة الوردية")
         b_leave.clicked.connect(self.leave_shift_dialog)
+        b_diffs = PushButton("فروق الورديات")
+        b_diffs.clicked.connect(self.shift_diff_dialog)
         srow.addWidget(b_open)
         srow.addWidget(b_join)
         srow.addWidget(b_close)
+        srow.addWidget(b_diffs)
         srow.addWidget(b_leave)
         srow.addWidget(BodyLabel("رصيد أول المدة:"))
         self.e_float = LineEdit()
@@ -1693,6 +1696,48 @@ class OpsTabsMixin:
         self.current_shift = None
         self.cash_refresh()
 
+    def shift_diff_dialog(self):
+        """v6.65: فروق الورديات — كل وردية مقفولة، مين قفلها، المتوقع
+        والذي اتعده والفرق والسبب. عرض للقراءة فقط: مفيش تعديل ولا شطب."""
+        rows = self.db.shift_differences()
+        tol, reason_required = self.db.shift_count_rules()
+        win = QDialog(self)
+        win.setWindowTitle("فروق الورديات")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+        lay.addWidget(StrongBodyLabel("آخر %d وردية مقفولة" % len(rows)))
+        lay.addWidget(CaptionLabel(
+            "المسموح: %s  •  سبب الفرق %s — الفرق بيتسجل زي ما هو، مفيش أي شطب تلقائي."
+            % (money(tol), "مطلوب" if reason_required else "اختياري")))
+        tbl = TableWidget()
+        ui_theme.configure_table(
+            tbl, ("قفلها", "الوردية", "الاتنين", "المتوقع (ج.م)", "المعدود (ج.م)",
+                  "الفرق (ج.م)", "السبب"),
+            (110, 80, 170, 120, 120, 155, 220), stretch_cols=(2, 6), min_height=320)
+        data = []
+        for r in rows:
+            diff = safe_float(r.get("difference"))
+            data.append((
+                r.get("closed_by") or "—",
+                "#%s" % r.get("id"),
+                "%s / %s" % ((r.get("cashier") or "—"), ar_date((r.get("closed_at") or "")[:10])),
+                # v6.37: الفلوس في الخانة كأرقام والعملة في العنوان
+                "%.2f" % safe_float(r.get("expected_cash")),
+                "%.2f" % safe_float(r.get("counted_cash")),
+                ("%.2f %s" % (abs(diff), "(زيادة)" if diff > 0 else ("(عجز)" if diff < 0 else ""))).strip(),
+                r.get("difference_note") or "—",
+            ))
+        ui_theme.set_table_rows(tbl, data)
+        lay.addWidget(tbl, 1)
+        b_close = PushButton("إغلاق")
+        b_close.clicked.connect(win.accept)
+        lay.addWidget(b_close, 0, Qt.AlignLeft)
+        ui_theme.fit_dialog_widget(win, 900, 520)
+        win.exec()
+
     def close_shift_dialog(self):
         if not self.current_shift:
             messagebox.showinfo("تنبيه", "لا توجد وردية مفتوحة", parent=self)
@@ -1717,20 +1762,47 @@ class OpsTabsMixin:
         )
         if counted is None:
             return
-        if not messagebox.askyesno("تأكيد العدّ", "المبلغ الذي عدّدته: %s\nبعد التأكيد يُغلق الدرج ويظهر المتوقع والفرق. تأكيد؟" % money(counted), parent=self):
+        # v6.65: الفرق يظهر قبل الإغلاق، والسبب بيتطلب لو الصيدلية فعّلت
+        # الشرط ده والفرق عدّى المسموح. مفيش أي مبلغ بيتعدل أو بيتشطب.
+        _tol, _reason_required = self.db.shift_count_rules()
+        _expected = safe_float(summ.get("expected_cash"))
+        _diff = round(counted - _expected, 2)
+        _warn = ""
+        if abs(_diff) > _tol:
+            _warn = "\n\nالمتوقع: %s\nالفرق: %s %s" % (
+                money(_expected), money(abs(_diff)), "(زيادة)" if _diff > 0 else "(عجز)")
+        if not messagebox.askyesno(
+                "تأكيد العدّ",
+                "المبلغ الذي عدّدته: %s%s\nبعد التأكيد يُغلق الدرج ويظهر المتوقع والفرق. تأكيد؟"
+                % (money(counted), _warn), parent=self):
             return
+        _reason = ""
+        if _reason_required and abs(_diff) > _tol:
+            _reason = messagebox.askstring(
+                "سبب الفرق",
+                "الفرق %s. اكتب سبب الفرق (بيتسجل باسم %s في سجل الوردية):" % (
+                    money(abs(_diff)), self.username), parent=self)
+            if _reason is None:
+                return
+            if not _reason.strip():
+                messagebox.showerror("خطأ", "السبب مطلوب لإغلاق وردية فيها فرق", parent=self)
+                return
         try:
-            summ = self.db.close_shift(self.current_shift["id"], counted, actor=self.username)
+            summ = self.db.close_shift(self.current_shift["id"], counted,
+                                       actor=self.username, reason=_reason)
         except ValueError as e:
             messagebox.showerror("خطأ", str(e), parent=self)
             return
         self.current_shift = None
         self.cash_refresh()
         diff = summ["difference"]
-        done_txt = "المتوقع في الدرج: %s\nالذي عدّدته: %s\nالفرق: %s %s" % (
+        done_txt = "المتوقع في الدرج: %s\nالذي عدّدته: %s\nالفرق: %s %s\nقفلها: %s" % (
             money(summ["expected_cash"]), money(summ["counted_cash"]), money(abs(diff)),
             "(زيادة)" if diff > 0 else ("(عجز)" if diff < 0 else "(مطابق ✅)"),
+            summ.get("closed_by") or self.username,
         )
+        if summ.get("difference_note"):
+            done_txt += "\nالسبب المسجّل: %s" % summ["difference_note"]
         if summ.get("no_shift_count"):
             done_txt += "\n\n⚠️ تذكير: توجد %d فاتورة بدون وردية (%s) بإجمالي %s لم تُحسب في هذه الوردية." % (
                 summ["no_shift_count"], summ["no_shift_date"], money(summ["no_shift_total"])
