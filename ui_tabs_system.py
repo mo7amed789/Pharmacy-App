@@ -133,7 +133,7 @@ class SystemTabsMixin:
         pl.addWidget(StrongBodyLabel("رمز الموبايل (PIN):"))
         self.lbl_mobile_pin = QLabel("—")
         self.lbl_mobile_pin.setFont(ui_theme.qfont(20, bold=True))
-        self.lbl_mobile_pin.setStyleSheet(f"color: {self.pal['accent']}; background: transparent;")
+        self.lbl_mobile_pin.setStyleSheet(f"color: {self.pal['text']}; background: transparent;")
         pl.addWidget(self.lbl_mobile_pin)
         # v6.53: الرمز مخفي افتراضياً، وزرار واحد بيظهره في الشاشتين مع بعض.
         self.chk_show_pin_mobile = CheckBox("إظهار الرمز")
