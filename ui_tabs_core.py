@@ -801,10 +801,15 @@ class CoreTabsMixin:
             messagebox.showwarning("كمية غير صالحة", "كمية العلبة / الشريط يجب أن تكون عدداً صحيحاً", parent=self)
             return
         need_units = units_for_qty(drug, pack_level, qty)
-        fresh = self.db.get_drug(drug["id"]) or drug
-        avail = int(fresh.get("stock_units", 0))
-        on_hand = int(fresh.get("stock_units_on_hand", avail))
+        # v6.77: مفيش استعلام على خيط الواجهة في كل إضافة — الأرقام اللي
+        # جاية مع نتيجة البحث كفاية، والقراءة من الداتابيز بتحصل بس لما
+        # تكون الكمية فعلاً مش كفاية (الحالة النادرة).
+        avail = int(drug.get("stock_units", 0))
+        on_hand = int(drug.get("stock_units_on_hand", avail))
         if avail < need_units:
+            fresh = self.db.get_drug(drug["id"]) or drug
+            avail = int(fresh.get("stock_units", 0))
+            on_hand = int(fresh.get("stock_units_on_hand", avail))
             # v6.75: البيع ممنوع؟ لأ — تحذير واضح باسم الطلبية المحجوزة، والقرار للكاشير
             if on_hand >= need_units and int(fresh.get("reserved_units") or 0) > 0:
                 import delivery as _dlv
