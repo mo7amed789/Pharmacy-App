@@ -266,6 +266,15 @@ def create_order(db, items, customer_name="", phone="", address="", area="",
                  shift_id=None, when=None):
     """بتعمل طلبية بحالة new. المخزون مش بيتحرك هنا خالص —
     البضاعة بتخرج من الرف وقت ما السواق ياخدها."""
+    # v6.93: نفس بوابة الترخيص — طلبية دليفري جديدة بس. تعديل طلبية
+    # قايمة أو تسليمها أو إلغاؤها مش بيتلمس.
+    try:
+        import licensing as _licence
+        _licence_block = _licence.sale_blocked_message(db)
+    except Exception:
+        _licence_block = ""
+    if _licence_block:
+        raise ValueError(_licence_block)
     if not items:
         raise ValueError("الطلبية فاضية")
     subtotal = 0.0
