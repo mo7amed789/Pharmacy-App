@@ -543,11 +543,17 @@ class DeliveryTabsMixin:
                            % delivery.AR_STATUS.get(o["status"], o["status"]))
             return
         try:
-            delivery.mark_prepared(self.db, o["id"], user)
+            res = delivery.mark_prepared(self.db, o["id"], user)
         except ValueError as e:
             self._dlv_err(str(e))
             return
         self.dlv_refresh()
+        if res.get("already"):
+            self._dlv_info("الطلبية %s اتحضرت خلاص باسم %s (%s).\nمفيش تغيير."
+                           % (o["order_no"], res.get("prepared_by") or "؟",
+                              (res.get("prepared_at") or "")[:16]),
+                           title="تم التحضير قبل كده")
+            return
         self._dlv_info("الطلبية %s اتسجلت باسم %s.\nجاهزة لاستلام السواق." % (o["order_no"], user),
                        title="تم التحضير")
 
@@ -704,10 +710,17 @@ class DeliveryTabsMixin:
             due = delivery.cash_due_for_driver_shift(self.db, did, shift_id)
             flt = float((d or {}).get("cash_float") or 0)
             expected = due["cash"] + flt
-            lbl.setText("طلبات كاش متسلّمة: %.2f ج.م (%d طلبية)\n"
-                        "العهدة اللي معاه: %.2f ج.م\n"
-                        "المفروض يكون معاه: %.2f ج.م"
-                        % (due["cash"], due["orders"], flt, expected))
+            txt = ("طلبات كاش متسلّمة: %.2f ج.م (%d طلبية)\n"
+                   % (due["cash"], due["orders"]))
+            if due.get("carried_orders"):
+                txt += ("منها من ورديات سابقة: %.2f ج.م (%d طلبية)\n"
+                        % (due["carried_cash"], due["carried_orders"]))
+            txt += ("العهدة اللي معاه: %.2f ج.م\n"
+                    "المفروض يكون معاه: %.2f ج.م"
+                    % (flt, expected))
+            if due.get("settlement_id"):
+                txt += "\n(فيه تسوية محفوظة للسواق في الوردية دي — الحفظ هيعدّلها)"
+            lbl.setText(txt)
             try:
                 counted = float(e_counted.text() or 0)
             except ValueError:
@@ -747,8 +760,9 @@ class DeliveryTabsMixin:
                 self._dlv_err(str(e))
                 return
             win.accept()
-            self._dlv_info("اتسجلت التسوية.\nالمفروض: %.2f — المستلم: %.2f — الفرق: %.2f"
-                           % (res["expected"], res["counted"], res["difference"]),
+            self._dlv_info("%s التسوية.\nالمفروض: %.2f — المستلم: %.2f — الفرق: %.2f"
+                           % ("اتعدّلت" if res.get("updated") else "اتسجلت",
+                              res["expected"], res["counted"], res["difference"]),
                            title="تسوية السواق")
 
         b = PrimaryPushButton("💾 حفظ التسوية")
