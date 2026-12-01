@@ -42,13 +42,13 @@
 </head>
 <body>
   <h1>استلام طلبية دليفري</h1>
-  <div class="sub">اكتب رقم الطلبية والكود بتاعك، وبعد كده خد الطلبية.</div>
+  <div class="sub">اكتب رقم الطلبية والكود بتاعك (٦ أرقام)، وبعد كده خد الطلبية.</div>
 
   <label for="order">رقم الطلبية</label>
   <input id="order" inputmode="numeric" autocomplete="off" placeholder="DLV-20261201-0001">
 
   <label for="code">الكود بتاعك</label>
-  <input id="code" inputmode="numeric" autocomplete="off" placeholder="••••" maxlength="6">
+  <input id="code" inputmode="numeric" autocomplete="off" placeholder="••••••" maxlength="6">
 
   <button id="go">استلمت الطلبية</button>
 
@@ -68,14 +68,28 @@
   var pre = q.get("o") || "";
   if (pre) { orderEl.value = pre; }
 
+  // v6.82: بنبني العناصر بـ textContent — مفيش حقن HTML خالص.
+  // اسم عميل جاي من رد السيرفر (أو أي نص) مينفعش يبقى HTML يتنفذ
+  // على موبايل السواق.
   function show(kind, title, rows) {
     out.className = "box " + kind;
     out.style.display = "block";
-    var html = '<div class="big">' + title + "</div>";
+    while (out.firstChild) { out.removeChild(out.firstChild); }
+    var big = document.createElement("div");
+    big.className = "big";
+    big.textContent = String(title == null ? "" : title);
+    out.appendChild(big);
     (rows || []).forEach(function (r) {
-      html += '<div class="row"><span>' + r[0] + "</span><span>" + r[1] + "</span></div>";
+      var row = document.createElement("div");
+      row.className = "row";
+      var a = document.createElement("span");
+      a.textContent = String((r && r[0]) == null ? "" : r[0]);
+      var b = document.createElement("span");
+      b.textContent = String((r && r[1]) == null ? "" : r[1]);
+      row.appendChild(a);
+      row.appendChild(b);
+      out.appendChild(row);
     });
-    out.innerHTML = html;
   }
 
   function submit() {
