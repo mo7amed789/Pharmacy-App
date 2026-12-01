@@ -1423,7 +1423,10 @@ class DrugSearchTableWidget(TableWidget):
         self._sort_col = None
         self._sort_rev = False
 
-        configure_table(self, self.HEADS, self.widths(), stretch_cols=(0,), min_height=min_height)
+        # v6.53: نفس منطق الفاتورة — عند الضيق نشيل الأقل أهمية (سعر الحبة،
+        # المخزون، التركيز، الشكل) بدل ما رؤوس الأعمدة تتقص.
+        configure_table(self, self.HEADS, self.widths(), stretch_cols=(0,),
+                        min_height=min_height, drop_cols=(7, 6, 3, 2))
         self.horizontalHeader().sectionClicked.connect(self._on_header_click)
         self.cellDoubleClicked.connect(self._on_double_click)
 
