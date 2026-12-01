@@ -156,6 +156,10 @@ PRESERVE_FILES = {
     "error.log", "applied_update.json",
 }
 PRESERVE_DIRS = {"backups", "certs", "receipts", ".git", "__pycache__"}
+# v6.87: مجلد الاختبارات مش بيتنزّل على جهاز الصيدلية — جواه نسخ قديمة
+# من سيرفر الموبايل (tests/srv623, tests/srv68, tests/cloud626) بكود
+# مصادقة قديم، ومش محتاجها عشان يشتغل.
+UPDATE_SKIP_DIRS = {"tests"}
 PRESERVE_PREFIXES = ("pharmacy_",)   # ملفات النسخ الاحتياطية بجانب القاعدة
 PRESERVE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".log", ".pem", ".bak",
                      ".availability.sqlite3", ".availability.sqlite3-wal",
@@ -483,7 +487,8 @@ def apply_update(db, base_dir, sha, progress=None, cancel=None, deadline=HTTP_DE
 
         files = []
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in PRESERVE_DIRS]
+            dirnames[:] = [d for d in dirnames
+                            if d not in PRESERVE_DIRS and d not in UPDATE_SKIP_DIRS]
             for fn in filenames:
                 full = os.path.join(dirpath, fn)
                 rel = os.path.relpath(full, root).replace(os.sep, "/")
