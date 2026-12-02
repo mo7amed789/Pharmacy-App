@@ -336,10 +336,10 @@ class OpsTabsMixin:
                     self.username, d1, d2, (filt["user"].text().strip() or None) if filt else None
                 )
                 if not tot["people"]:
-                    tot_lbl.setText("مفيش حضور مسجّل في الفترة دي")
+                    tot_lbl.setText("ملخّص الفترة: مفيش حضور مسجّل في الفترة دي")
                 else:
                     tot_lbl.setText(
-                        "%d موظف — إجمالي %.2f ساعة على %d يوم حضور"
+                        "ملخّص الفترة: %d موظف — إجمالي %.2f ساعة على %d يوم حضور"
                         "%s" % (
                             tot["people"], tot["total_hours"], tot["total_days"],
                             (" — %d وردية لسه مفتوحة (مش محسوبة في الساعات)" % tot["open"])
@@ -416,17 +416,11 @@ class OpsTabsMixin:
         lay.addWidget(now_card)
         lay.addWidget(shift_card)
 
-        # v7.28: ملخّص الفترة — إجمالي ساعات كل موظف وعدد أيامه.
-        # قراءة فقط: بيقرأ نفس الصفوف اللي في الجدول تحت ومابيغيّرش أي سجل.
-        tot_card = CardWidget()
-        tot_lay = QVBoxLayout(tot_card)
-        tot_lay.setContentsMargins(14, 10, 14, 10)
-        tot_lay.setSpacing(4)
-        tot_lay.addWidget(StrongBodyLabel("ملخّص الفترة"))
-        tot_lbl = BodyLabel("—")
+        # v7.29: ملخّص الفترة في سطر واحد بدل كارت. نفس الأرقام، بس
+        # الشاشة تفضل جوه ارتفاع لابتوب 1366×768 (المتاح ~730 بكسل).
+        tot_lbl = BodyLabel("ملخّص الفترة: —")
         tot_lbl.setWordWrap(True)
-        tot_lay.addWidget(tot_lbl)
-        lay.addWidget(tot_card)
+        lay.addWidget(tot_lbl)
 
         if self.is_admin:
             fr = QHBoxLayout()
