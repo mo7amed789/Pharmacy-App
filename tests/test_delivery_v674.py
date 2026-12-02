@@ -72,9 +72,11 @@ class TestNoDoubleCounting(unittest.TestCase):
         before = stock_of(db, drug_id)
         first = delivery.deliver_order(db, oid, "هبة")
         self.assertGreater(first["sale_id"], 0)
-        with self.assertRaises(ValueError) as ctx:
-            delivery.deliver_order(db, oid, "هبة")
-        self.assertTrue(str(ctx.exception).strip())          # رسالة واضحة، مش سكوت
+        # v7.10: النداء التاني بيرجّع نفس الفاتورة (idempotent) بدل ما يرفع
+        # استثناء — ده طلب صاحب البرنامج عشان جهازين مايعملوش فاتورتين.
+        second = delivery.deliver_order(db, oid, "هبة")
+        self.assertEqual(first["sale_id"], second["sale_id"])
+        self.assertTrue(second.get("already"))
         self.assertEqual(count(db, "sales"), 1)
         self.assertEqual(count(db, "sale_items"), 1)
         self.assertEqual(stock_of(db, drug_id), before - 40)  # 2 علبة × 20 = 40 مرة واحدة
