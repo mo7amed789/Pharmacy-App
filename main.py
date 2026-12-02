@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.29 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.30 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1157,31 +1157,32 @@ def main():
     # v6.93: تحذير الترخيص — تحذير بس، مفيش حجب هنا. المدير بيشوفه دايماً،
     # والكاشير بيشوفه بس لو وقف البيع مشغّل على الجهاز ده (وهو مقفول
     # افتراضياً، فشاشة الكاشير زي ما هي بالحرف).
+    # v7.30: تحذيرات التشغيل بتتجمع هنا وبتتعرض بعد ما النافذة تتعمل.
+    # قبل كده الكود ده كان بيستخدم self جوه main() اللي مالوش self،
+    # فالبرنامج كان بيقف بـ NameError أول ما يفتح. الصلاحية بتيجي من
+    # win.is_admin بعد الدخول، مش من تخمين.
     _lic_warn = ""
+    _lic_enforced = False
+    _startup_warns = []
     try:
         import licensing as _lic_w
         _lic_warn = _lic_w.warning_text(db)
-        if _lic_warn and (self.is_admin or _lic_w.enforce_enabled(db)):
-            self.show_banner(_lic_warn, "warning", toast=False)
-            _startup_log("licence banner: %s" % _lic_w.effective(db)["state"])
+        _lic_enforced = bool(_lic_w.enforce_enabled(db))
+        if _lic_warn:
+            _startup_log("licence warning ready: %s" % _lic_w.effective(db)["state"])
     except Exception as _e:
-        _startup_log("licence banner skipped: %s" % type(_e).__name__)
+        _startup_log("licence warning skipped: %s" % type(_e).__name__)
     # v6.98: تحذير النسخ الاحتياطي — للمدير بس، تحذير من غير أي حجب.
     # قبل كده فشل النسخ كان بيتسجل في الإعدادات بس، فممكن يعدّي أسبوع
     # من غير ما حد ياخد باله إن مفيش نسخة.
-    if self.is_admin:
-        try:
-            import automation as _auto
-            import secure_backup as _sb
-            _warns = [_lic_warn] if _lic_warn else []
-            for _w in (_auto.backup_warning(db), _sb.warning(db, BASE)):
-                if _w:
-                    _warns.append(_w)
-            if _warns:
-                self.show_banner("\n".join(_warns), "warning", toast=False)
-                _startup_log("startup warnings: %d" % len(_warns))
-        except Exception as _e:
-            _startup_log("backup warning skipped: %s" % type(_e).__name__)
+    try:
+        import automation as _auto
+        import secure_backup as _sb
+        for _w in (_auto.backup_warning(db), _sb.warning(db, BASE)):
+            if _w:
+                _startup_warns.append(_w)
+    except Exception as _e:
+        _startup_log("startup warnings skipped: %s" % type(_e).__name__)
     # v6.88: أول تشغيل على قاعدة جديدة — كلمة سر عشوائية بدل admin123،
     # بتتعرض مرة واحدة. قاعدة موجودة مبتتلمسش (الدالة بترجع {} بنفسها).
     try:
@@ -1254,6 +1255,19 @@ def main():
         win.raise_()
         win.activateWindow()
         _startup_log("main window shown")
+
+        # v7.30: تحذير الترخيص والنسخ الاحتياطي — هنا بس، بعد ما بقى
+        # فيه نافذة وحساب داخل. المدير بيشوف التحذيرين، والكاشير بيشوف
+        # تحذير الترخيص بس لو البيع متوقف على الجهاز ده.
+        try:
+            _show = list(_startup_warns)
+            if _lic_warn and (_lic_enforced or win.is_admin):
+                _show.insert(0, _lic_warn)
+            if _show and (win.is_admin or _lic_enforced):
+                win.show_banner("\n".join(_show), "warning", toast=False)
+                _startup_log("startup warnings shown: %d" % len(_show))
+        except Exception as _e:
+            _startup_log("startup warnings show skipped: %s" % type(_e).__name__)
 
         # v7.13: فحص سلامة الملف بعد ما النافذة تطلع — مش قبلها، عشان
         # الفحص (٨٦ مللي على ١٠٠ ألف صنف) ميبطّأش أول نافذة. لو الملف
