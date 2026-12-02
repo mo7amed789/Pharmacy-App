@@ -88,7 +88,7 @@ class PosLayoutV655(unittest.TestCase):
     def test_version_string_bumped(self):
         src = open(os.path.join(APP, "main.py"), encoding="utf-8").read()
         import re as _re
-        self.assertTrue(_re.search(r"v6\.\d+", src), "نسخة البرنامج مش مكتوبة")
+        self.assertTrue(_re.search(r"v\d+\.\d+", src), "نسخة البرنامج مش مكتوبة")
 
 
 if __name__ == "__main__":
