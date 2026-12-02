@@ -31,8 +31,13 @@ class FreshDatabaseTests(unittest.TestCase):
     def test_a_new_file_is_marked_fresh(self):
         self.assertTrue(self.db.fresh_database)
 
+    def _creds(self):
+        # v7.19: الكلمات بتتولد وقت إنشاء الملف نفسه، مش في rotate
+        import json
+        return json.loads(self.db.get_setting("first_run_credentials", "") or "{}")
+
     def test_the_two_accounts_get_long_random_passwords(self):
-        got = self.db.rotate_first_run_passwords()
+        got = self._creds()
         self.assertEqual({"admin", "cashier"}, set(got))
         for pwd in got.values():
             self.assertGreaterEqual(len(pwd), 12)
@@ -40,7 +45,7 @@ class FreshDatabaseTests(unittest.TestCase):
         self.assertNotEqual(got["admin"], got["cashier"])
 
     def test_the_new_passwords_work_and_the_old_defaults_do_not(self):
-        got = self.db.rotate_first_run_passwords()
+        got = self._creds()
         self.assertIsNotNone(self.db.authenticate("admin", got["admin"]))
         self.assertIsNotNone(self.db.authenticate("cashier", got["cashier"]))
         self.assertIsNone(self.db.authenticate("admin", "admin123"))
@@ -52,7 +57,7 @@ class FreshDatabaseTests(unittest.TestCase):
         self.assertTrue(self.db.is_default_password("cashier"))
 
     def test_changing_the_password_clears_the_forced_change(self):
-        got = self.db.rotate_first_run_passwords()
+        got = self._creds()
         self.db.change_password("admin", "my-own-password-9")
         self.assertFalse(self.db.is_default_password("admin"))
         self.assertIsNotNone(self.db.authenticate("admin", "my-own-password-9"))
@@ -78,10 +83,15 @@ class ExistingDatabaseTests(unittest.TestCase):
         self.assertEqual({}, db.rotate_first_run_passwords())
 
     def test_a_live_database_keeps_its_passwords(self):
+        # v7.19: مفيش admin123 من الأصل؛ الكلمة العشوائية اللي اتولدت مع
+        # الملف هي اللي بتفضل شغالة، وrotate مش بيعمل حاجة على قاعدة شغالة.
+        import json
         db = database.DB(self.path)
         self.addCleanup(db.close)
-        db.rotate_first_run_passwords()   # refused: not fresh
-        self.assertIsNotNone(db.authenticate("admin", "admin123"))
+        self.assertEqual({}, db.rotate_first_run_passwords())
+        cred = json.loads(db.get_setting("first_run_credentials", "") or "{}")
+        self.assertIsNotNone(db.authenticate("admin", cred["admin"]))
+        self.assertIsNone(db.authenticate("admin", "admin123"))
 
     def test_an_already_changed_account_is_never_rotated(self):
         db = database.DB(self.path)
