@@ -130,7 +130,8 @@ def main():
                  "test_no_default_pw_v719.py",
                  "test_pin_v720.py",
                  "test_schema_guard_v721.py",
-                 "test_attendance_v722.py"):
+                 "test_attendance_v722.py",
+                 "test_branch_scope_v723.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
