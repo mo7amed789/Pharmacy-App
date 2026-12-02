@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QVBoxLayout,
 )
 from qfluentwidgets import (
@@ -243,7 +244,7 @@ def askyesno(title, message, parent=None, **_kw):
     return bool(_run_fluent_message(title, message, "question", parent=parent, yes_no=True))
 
 
-def _ask_input(title, prompt, initialvalue="", mode="str", parent=None):
+def _ask_input(title, prompt, initialvalue="", mode="str", parent=None, secret=False):
     host = _resolve_parent(parent)
     dlg = QDialog(host)
     dlg.setWindowTitle(str(title))
@@ -262,6 +263,9 @@ def _ask_input(title, prompt, initialvalue="", mode="str", parent=None):
     edt = LineEdit()
     edt.setClearButtonEnabled(True)
     edt.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    if secret:   # v7.35: masked entry (the typed text is never shown)
+        edt.setEchoMode(QLineEdit.Password)
+        edt.setClearButtonEnabled(False)
     if initialvalue is not None and str(initialvalue) != "":
         edt.setText(str(initialvalue))
         edt.selectAll()
@@ -311,8 +315,8 @@ def _ask_input(title, prompt, initialvalue="", mode="str", parent=None):
     return out["value"]
 
 
-def askstring(title, prompt, initialvalue="", parent=None):
-    return _ask_input(title, prompt, initialvalue=initialvalue, mode="str", parent=parent)
+def askstring(title, prompt, initialvalue="", parent=None, secret=False):
+    return _ask_input(title, prompt, initialvalue=initialvalue, mode="str", parent=parent, secret=secret)
 
 
 def askinteger(title, prompt, initialvalue="", parent=None):

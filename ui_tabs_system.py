@@ -1644,7 +1644,9 @@ class SystemTabsMixin:
             b_re.clicked.connect(self.remote_enable)
             b_rd = PushButton("⛔ إيقاف")
             b_rd.clicked.connect(self.remote_disable)
-            for b in (b_rp, b_re, b_rd):
+            b_rk = PushButton("🔑 مفتاح الإيميل")
+            b_rk.clicked.connect(self.remote_set_email_key)
+            for b in (b_rp, b_re, b_rd, b_rk):
                 rf.addWidget(b)
             rf.addStretch(1)
             l_rm.addLayout(rf)
@@ -2562,6 +2564,15 @@ class SystemTabsMixin:
             head += "ملخص: المستخدم والدور والإجراء والفرع والوقت، بدون تفاصيل الأسعار أو العملاء أو قبل/بعد.\n"
         else:
             head += "كامل: يشمل التفاصيل وقبل/بعد. لا كلمات سر ولا مفاتيح أبداً.\n"
+        try:
+            import email_report
+            _ecfg = email_report.load_email_cfg()
+            if _ecfg:
+                head += "تقرير بالإيميل كل 6 ساعات إلى: %s (ملخص فقط، اتصال مشفّر TLS)\n" % _ecfg["to"]
+                if not email_report.load_secret(self.db):
+                    head += "مفتاح الإيميل لسه مش محفوظ — مفيش إيميل هيتبعت قبل ما تحفظه (زرار «مفتاح الإيميل»).\n"
+        except Exception:
+            pass
         return pv, head + "\nأمثلة مما سيُرسل:\n" + _json.dumps(pv["sample"], ensure_ascii=False, indent=1)[:1800]
 
     def remote_preview(self):
@@ -2576,13 +2587,29 @@ class SystemTabsMixin:
 
     def remote_enable(self):
         import remote_monitor
-        if remote_monitor.load_config() is None:
+        import email_report as _er
+        if remote_monitor.load_config() is None and _er.load_email_cfg() is None:
             messagebox.showerror("المتابعة عن بعد", "ملف remote_monitor.json غير موجود أو ناقص.", parent=self)
             return
         _pv, txt = self._remote_preview_text()
         if not messagebox.askyesno("تفعيل المتابعة عن بعد", txt + "\n\nتفعيل الإرسال التلقائي من الآن؟", parent=self):
             return
         remote_monitor.enable(self.db, self.cb_remote_level.currentText() or "summary")
+        self.remote_refresh()
+
+    def remote_set_email_key(self):
+        """Store the SMTP password / API key encrypted for this Windows user
+        (DPAPI). Never kept in a plain file, never logged or shown."""
+        import email_report
+        key = messagebox.askstring("مفتاح الإيميل", "الصق مفتاح الإرسال (يُحفظ مشفّراً لهذا المستخدم فقط):",
+                                   parent=self, secret=True)
+        if not key or not key.strip():
+            return
+        try:
+            email_report.store_secret(self.db, key.strip())
+            messagebox.showinfo("المتابعة عن بعد", "تم حفظ المفتاح مشفّراً.", parent=self)
+        except Exception as e:
+            messagebox.showerror("المتابعة عن بعد", "تعذّر الحفظ الآمن: %s" % type(e).__name__, parent=self)
         self.remote_refresh()
 
     def remote_disable(self):
