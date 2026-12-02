@@ -110,7 +110,8 @@ def main():
                  "test_backup_v698.py",
                  "test_delivery_v699.py",
                  "test_edit_pct_v700.py",
-                 "test_delivery_v701.py"):
+                 "test_delivery_v701.py",
+                 "test_print_v702.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
