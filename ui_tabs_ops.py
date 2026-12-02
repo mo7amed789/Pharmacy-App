@@ -1786,6 +1786,20 @@ class OpsTabsMixin:
             ))
         ui_theme.set_table_rows(tbl, data)
         lay.addWidget(tbl, 1)
+        # v7.11: سطر واحد بيعرض فواتير اتسجلت بعد ما الوردية اتقفلت (موبايل
+        # بيبيع في نفس لحظة الإغلاق). مش نافذة ومش تعديل — الفلوس زي ما هي.
+        late = []
+        for r in rows:
+            try:
+                n = len(self.db.late_sales_for_shift(r.get("id")))
+            except Exception:
+                n = 0
+            if n:
+                late.append("#%s (%d)" % (r.get("id"), n))
+        if late:
+            lay.addWidget(CaptionLabel(
+                "فواتير اتسجلت بعد إغلاق الوردية: %s — الفلوس دي مش داخلة في "
+                "المعدود اللي اتقفلت بيه، راجعها مع الوردية اللي بعدها." % "، ".join(late)))
         b_close = PushButton("إغلاق")
         b_close.clicked.connect(win.accept)
         lay.addWidget(b_close, 0, Qt.AlignLeft)

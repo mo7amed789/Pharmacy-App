@@ -496,10 +496,27 @@ def mark_prepared(db, order_id, user):
     if o["status"] not in ("new", "preparing"):
         raise ValueError("الطلبية دي حالتها «%s» — مش في مرحلة التحضير خلاص"
                          % AR_STATUS.get(o["status"], o["status"]))
-    db.conn.execute(
+    cur = db.conn.execute(
         "UPDATE delivery_orders SET prepared_by=?, prepared_at=?, status='ready'"
-        " WHERE id=? AND (prepared_by IS NULL OR prepared_by='')",
+        " WHERE id=? AND (prepared_by IS NULL OR prepared_by='')"
+        " AND status IN ('new','preparing')",
         (user, _now(), order_id))
+    if cur.rowcount != 1:
+        # v7.11: جهاز تاني سبقنا. يا إما حضّرها حد، يا إما السواق خدها
+        # في اللحظة اللي بين القراية والتحديث — وممنوع ترجع «جاهزة» بعد
+        # ما خرجت من الصيدلية.
+        try:
+            db.conn.rollback()
+        except Exception:
+            pass
+        fresh = get_order(db, order_id) or {}
+        if fresh.get("prepared_by"):
+            return {"already": True,
+                    "prepared_by": fresh.get("prepared_by") or "",
+                    "prepared_at": fresh.get("prepared_at") or ""}
+        raise ValueError(
+            "الطلبية دي خرجت مع السواق خلاص — مش هترجع «جاهزة» (حالتها: %s)"
+            % AR_STATUS.get(fresh.get("status") or "", fresh.get("status") or ""))
     db.conn.commit()
     if hasattr(db, "audit"):
         db.audit(user, "delivery_order_prepared", str(order_id))
@@ -530,10 +547,25 @@ def mark_picked(db, order_id, driver_id, ip=""):
     # commit في النص: لو الجهاز وقع أو الكهربا قطعت بينهم، الطلبية كانت
     # بتفضل «خرجت مع السواق» من غير أي سطر في سجل الاستلام — يعني مفيش
     # دليل مين خدها. دلوقتي يا الاتنين يا ولا واحد.
+    # v7.11: والتحديث نفسه شرطي على status='ready'. سواقين على نفس
+    # الطلبية في نفس اللحظة: واحد بس بيكسب، والتاني بياخد جملة واحدة
+    # بدل ما الاتنين يفتكروا إنهم شايلين نفس الطلبية.
     try:
-        db.conn.execute(
-            "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out' WHERE id=?",
+        cur = db.conn.execute(
+            "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out'"
+            " WHERE id=? AND status='ready'",
             (driver_id, _now(), order_id))
+        if cur.rowcount != 1:
+            try:
+                db.conn.rollback()
+            except Exception:
+                pass
+            fresh = get_order(db, order_id) or {}
+            if fresh.get("status") == "out" and fresh.get("driver_id"):
+                raise ValueError("الطلبية دي استلمها سواق تاني دلوقتي — مش هتتسجل مرتين")
+            raise ValueError(
+                "الطلبية دي حالتها اتغيرت (حالتها: %s) — أعد المحاولة"
+                % AR_STATUS.get(fresh.get("status") or "", fresh.get("status") or ""))
         db.conn.execute(
             "INSERT INTO delivery_pickup_log (order_id, driver_id, ok, reason, ip, created_at)"
             " VALUES (?,?,1,'',?,?)", (order_id, driver_id, ip or "", _now()))
@@ -1228,11 +1260,36 @@ def refuse_order(db, order_id, user, shift_id=None, reason=""):
     if o["status"] in ("refused", "cancelled"):
         raise ValueError("الطلبية دي متسجلة مرتجع خلاص")
     if o.get("sale_id"):
-        db.return_sale(int(o["sale_id"]), user or "",
-                       return_shift_id=shift_id,
-                       refund_method="cash", reason=reason or "مرتجع دليفري")
+        # v7.11: الفلوس الأول — return_sale نفسه بقى بيفتح قفل شرطي على
+        # الفاتورة (UPDATE ... WHERE status='completed')، فجهازين لو
+        # داسوا مرتجع في نفس اللحظة واحد بس بيرجع الفاتورة والتاني بياخد
+        # جملة عادية. بعد كده بنسجل حالة الطلبية.
+        try:
+            db.return_sale(int(o["sale_id"]), user or "",
+                           return_shift_id=shift_id,
+                           refund_method="cash", reason=reason or "مرتجع دليفري")
+        except ValueError:
+            raise ValueError("الفاتورة دي اترجعت خلاص من جهاز تاني — مش هتترجع مرتين")
         note = "اترجعت الفاتورة %s" % o["sale_id"]
+        cur = db.conn.execute(
+            "UPDATE delivery_orders SET status='refused'"
+            " WHERE id=? AND status NOT IN ('refused','cancelled')", (order_id,))
+        db.conn.commit()
+        if cur.rowcount != 1:
+            note += " (حالة الطلبية كانت اتغيرت من جهاز تاني)"
     else:
+        # v7.11: القفل الأول وبعدين الاسترداد — جهازين على نفس الطلبية
+        # ميعملوش إيصال استرداد مرتين.
+        cur = db.conn.execute(
+            "UPDATE delivery_orders SET status='refused'"
+            " WHERE id=? AND status NOT IN ('refused','cancelled')", (order_id,))
+        if cur.rowcount != 1:
+            try:
+                db.conn.rollback()
+            except Exception:
+                pass
+            raise ValueError("الطلبية دي متسجلة مرتجع خلاص")
+        db.conn.commit()
         note = "مفيش فاتورة — البضاعة رجعت من غير حركة مخزون"
         # v7.3: لو الطلبية كانت مدفوعة مقدماً والفلوس اتقبضت خلاص،
         # المرتجع بيكتب إيصال استرداد في وردية الإلغاء — الدرج بينقص
@@ -1242,9 +1299,6 @@ def refuse_order(db, order_id, user, shift_id=None, reason=""):
                                    reason=reason or "مرتجع دليفري")
         except Exception:
             pass
-    db.conn.execute(
-        "UPDATE delivery_orders SET status='refused' WHERE id=?", (order_id,))
-    db.conn.commit()
     release_order_reservations(db, order_id, "refused", user)
     if hasattr(db, "audit"):
         db.audit(user or "", "delivery_refused",
