@@ -840,6 +840,12 @@ class DeliveryTabsMixin:
             self._dlv_err(str(e))
             return
         self.dlv_refresh()
+        if res.get("already"):
+            # v7.10: جهاز تاني سبقنا — منقولش «اتسجلت» كأننا اللي سجلناها
+            self._dlv_info("الطلبية دي كانت اتسجلت خلاص من جهاز تاني — الفاتورة %s"
+                           " — %.2f ج.م.\nمفيش فاتورة تانية اتسجلت."
+                           % (res["invoice_no"], res["total"]), title="اتسجلت قبل كده")
+            return
         self._dlv_info("اتسجلت الفاتورة %s — %.2f ج.م\nالطلبية بقت «تم التسليم»."
                        % (res["invoice_no"], res["total"]), title="تم التسليم")
 
