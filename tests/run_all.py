@@ -123,7 +123,7 @@ def main():
                  "test_race_v711.py",
                  "test_scale_v712.py", "test_health_v713.py",
                  "test_corrupt_v714.py",
-                 "test_print_wording_v709.py"):
+                 "test_print_wording_v709.py", "test_restore_v715.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
