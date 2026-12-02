@@ -331,6 +331,23 @@ class OpsTabsMixin:
                     for r in rows
                 ],
             )
+            try:
+                tot = self.db.attendance_totals(
+                    self.username, d1, d2, (filt["user"].text().strip() or None) if filt else None
+                )
+                if not tot["people"]:
+                    tot_lbl.setText("مفيش حضور مسجّل في الفترة دي")
+                else:
+                    tot_lbl.setText(
+                        "%d موظف — إجمالي %.2f ساعة على %d يوم حضور"
+                        "%s" % (
+                            tot["people"], tot["total_hours"], tot["total_days"],
+                            (" — %d وردية لسه مفتوحة (مش محسوبة في الساعات)" % tot["open"])
+                            if tot["open"] else "",
+                        )
+                    )
+            except ValueError as e:
+                tot_lbl.setText(str(e))
 
         def do_in():
             try:
@@ -398,6 +415,19 @@ class OpsTabsMixin:
         lay.addLayout(top)
         lay.addWidget(now_card)
         lay.addWidget(shift_card)
+
+        # v7.28: ملخّص الفترة — إجمالي ساعات كل موظف وعدد أيامه.
+        # قراءة فقط: بيقرأ نفس الصفوف اللي في الجدول تحت ومابيغيّرش أي سجل.
+        tot_card = CardWidget()
+        tot_lay = QVBoxLayout(tot_card)
+        tot_lay.setContentsMargins(14, 10, 14, 10)
+        tot_lay.setSpacing(4)
+        tot_lay.addWidget(StrongBodyLabel("ملخّص الفترة"))
+        tot_lbl = BodyLabel("—")
+        tot_lbl.setWordWrap(True)
+        tot_lay.addWidget(tot_lbl)
+        lay.addWidget(tot_card)
+
         if self.is_admin:
             fr = QHBoxLayout()
             fr.addWidget(BodyLabel("الموظف (فارغ = الكل):"))
@@ -413,6 +443,37 @@ class OpsTabsMixin:
             b_f = PushButton("عرض")
             b_f.clicked.connect(refresh)
             fr.addWidget(b_f)
+
+            def print_totals():
+                d1 = filt["from"].text().strip() if filt else (date.today() - timedelta(days=30)).isoformat()
+                d2 = filt["to"].text().strip() if filt else today
+                try:
+                    tot = self.db.attendance_totals(
+                        self.username, d1, d2, (filt["user"].text().strip() or None) if filt else None
+                    )
+                except ValueError as e:
+                    messagebox.showerror("خطأ", str(e), parent=win)
+                    return
+                rows_p = [
+                    (r["full_name"] or r["username"], "، ".join(r["branches"]) or "—",
+                     r["days"], "%.2f" % r["hours"], r["open"])
+                    for r in tot["rows"]
+                ]
+                doc = report_tools.a4_html(
+                    "ملخّص حضور الفترة",
+                    ("الموظف", "الفرع", "أيام الحضور", "إجمالي الساعات", "ورديات مفتوحة"),
+                    rows_p,
+                    totals=(("إجمالي الساعات", "%.2f" % tot["total_hours"]),
+                            ("عدد الموظفين", tot["people"])),
+                    subtitle="من %s إلى %s" % (d1, d2),
+                )
+                ok, msg = report_tools.print_html(win, "ملخّص حضور الفترة", doc)
+                if not ok:
+                    messagebox.showinfo("الطباعة", msg, parent=win)
+
+            b_p = PushButton("🖨️ طباعة الملخّص")
+            b_p.clicked.connect(print_totals)
+            fr.addWidget(b_p)
             fr.addStretch(1)
             lay.addLayout(fr)
 
