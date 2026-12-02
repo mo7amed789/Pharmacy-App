@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.18 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.19 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1183,6 +1183,19 @@ def main():
     except Exception as _e:
         _first_run = {}
         _startup_log("first-run passwords failed: %s" % type(_e).__name__)
+    if not _first_run:
+        # v7.19: قاعدة جديدة بتتولد بكلمات سر عشوائية من الأول (مفيش
+        # admin123 خالص)، والكلمات محفوظة هنا لحد أول عرض. بتتعرض مرة
+        # واحدة وبتتمسح بعدها.
+        try:
+            _cred = db.get_setting("first_run_credentials", "")
+            if _cred:
+                import json as _json
+                _first_run = _json.loads(_cred) or {}
+                db.set_setting("first_run_credentials", "")
+        except Exception as _e:
+            _first_run = {}
+            _startup_log("first-run credentials read failed: %s" % type(_e).__name__)
     if _first_run:
         _startup_log("first-run passwords issued for %d account(s)"
                      % len(_first_run))
