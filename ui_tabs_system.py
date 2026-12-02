@@ -984,11 +984,13 @@ class SystemTabsMixin:
             except Exception as e:
                 return False, "تعذر حفظ الإيصال: %s" % e, path
             if os.name == "nt":
+                # v7.02: من غير printer.py منقدرش نعرف إذا فيه طابعة،
+                # فمنقولش «طُبعت» — بنقول إنها اتبعتت للطباعة.
                 try:
                     os.startfile(path, "print")
-                    return True, "طُبعت بطابعة ويندوز الافتراضية", path
                 except Exception as e:
                     return False, "لم تُطبع: %s" % e, path
+                return True, "اتبعتت للطباعة على الطابعة الافتراضية — راجع الطابعة", path
             return False, "حُفظ في:\n%s" % path, path
         try:
             receipt_printer.prune_receipts(BASE)
@@ -1014,11 +1016,10 @@ class SystemTabsMixin:
                     return True, "طُبعت مباشرة على طابعة ESC/POS (%s)" % ps["name"], path
                 note = "تعذّرت الطباعة المباشرة (%s) — " % msg
         if os.name == "nt":
-            try:
-                os.startfile(path, "print")
-                return True, note + "طُبعت بطابعة ويندوز الافتراضية", path
-            except Exception as e:
-                return False, note + "لم تُطبع: %s" % e, path
+            # v7.02: مسار الطباعة عبر ويندوز مش بيقول إذا الورقة طلعت —
+            # الرسالة بقت «اتبعتت للطباعة»، ومفيش طابعة = رسالة واضحة.
+            _ok, _msg = receipt_printer.shell_print(path)
+            return _ok, note + _msg, path
         return False, note + "حُفظ في:\n%s" % path, path
 
     def _pos_receipt_print(self, win, inv, lines, pay):
