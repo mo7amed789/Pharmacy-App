@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.32 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.33 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -672,6 +672,16 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         if callable(adapt):
             try:
                 adapt(idx)
+            except Exception:
+                pass
+        # v7.33: التركيز الأول على الباركود في الكاشير (وعد v6.55). الـ
+        # responsive pass وإعادة الترتيب بيعيدوا تركيب الودجت، فبيروح
+        # التركيز اللي build_pos حاطه في الآخر. بنرجّعه بعد ما الصفحة تستقر.
+        if idx == 1:
+            try:
+                _bc = getattr(self, "e_barcode", None)
+                if _bc is not None:
+                    QTimer.singleShot(0, _bc.setFocus)
             except Exception:
                 pass
 

@@ -3904,9 +3904,39 @@ class DB:
         if self.user_role(user) == "cashier":
             raise PermissionError("إلغاء أو تعديل الفاتورة للمدير فقط")
 
+    @_atomic
     def return_sale(self, sale_id, user, *a, **k):
-        self._deny_employee_invoice_change(user)
-        return self._return_sale_impl(sale_id, user, *a, **k)
+        """v7.33: المرتجع بقى متاح للكاشير كمان، مش للمدير بس.
+
+        تعديل محتوى الفاتورة (edit_sale) لسه للمدير فقط — اللي انفتح هو
+        المرتجع الكامل بس، وبشروط بتحمي الدرج:
+          * الكاشير لازم يكون فاتح وردية، والاسترداد بيتخصم من درجها
+            (قبل كده كان بيقع على وردية الفاتورة الأصلية لو مفيش وردية،
+            فالفلوس تطلع من درج اتقفل من زمان).
+          * الفاتورة لازم تكون من نفس فرع الكاشير (لو الاتنين معروفين).
+        كل حاجة بعد كده بتتسجل في سجل النشاط باسم اللي عمل المرتجع
+        (الكاشير + المبلغ + الأصناف) — جوه نفس المعاملة.
+        """
+        kw = dict(k)
+        if self.user_role(user) == "cashier":
+            if not a and kw.get("return_shift_id") is None:
+                sh = self.open_shift_for(user)
+                if not sh:
+                    raise ValueError(
+                        "افتح وردية الأول — المرتجع بيتخصم من درج الوردية المفتوحة")
+                kw["return_shift_id"] = sh["id"]
+            try:
+                row = self.conn.execute(
+                    "SELECT branch_id FROM sales WHERE id=?", (sale_id,)).fetchone()
+                sb = row["branch_id"] if row is not None else None
+                ub = self.user_branch_id(user)
+                if sb is not None and ub is not None and int(sb) != int(ub):
+                    raise PermissionError("الفاتورة دي لفرع تاني — المرتجع من فرعها بس")
+            except PermissionError:
+                raise
+            except Exception:
+                pass
+        return self._return_sale_impl(sale_id, user, *a, **kw)
 
     def _return_sale_impl(self, sale_id, user, return_shift_id=None,
                     refund_method=None, reason=""):
@@ -3980,14 +4010,50 @@ class DB:
             (sale_id, sale["invoice_no"], return_shift_id, user, _now(),
              refund_method or sale["payment_method"],
              _cash_refund(sale), reason or ""))
+        # v7.33: سجل النشاط بيقول الأصناف كمان، مش رقم الفاتورة بس —
+        # عشان أي مرتجع (من الكاشير أو المدير) يبقى فيه مين رجّع، بكام،
+        # وإيه اللي رجع بالظبط، وكمان مين باع الفاتورة الأصلية.
+        _names = {}
+        try:
+            _ids = sorted({int(it["drug_id"]) for it in items})
+            if _ids:
+                _q = "SELECT id, trade_en FROM drugs WHERE id IN (%s)" % ",".join(
+                    "?" * len(_ids))
+                for _r in c.execute(_q, _ids).fetchall():
+                    _names[int(_r["id"])] = _r["trade_en"] or ""
+        except Exception:
+            _names = {}
+        _parts = []
+        for it in items:
+            _nm = _names.get(int(it["drug_id"])) or ("صنف #%s" % it["drug_id"])
+            try:
+                _qd = float(it["qty_display"] or 0) or float(it["qty_units"] or 0)
+            except (TypeError, ValueError):
+                _qd = 0.0
+            _parts.append("%s ×%g" % (_nm, _qd))
+        _items_txt = "، ".join(_parts)
+        if len(_items_txt) > 700:
+            _items_txt = _items_txt[:697] + "…"
+        _refund = _cash_refund(sale)
+        try:
+            _seller = sale["cashier"] or ""
+        except (IndexError, KeyError):
+            _seller = ""
+        _refund_method = refund_method or sale["payment_method"]
         # v6.19: every void is audit-logged inside the SAME transaction
         # (PC dialog, invoices list, mobile delete button — all callers).
-        self._audit_row(user, "return_sale",
-                        sale["invoice_no"] + ((" — " + reason) if reason else ""),
-                        entity="sale", entity_id=sale_id,
-                        before={"status": sale["status"], "total": sale["total"]},
-                        after={"status": "returned", "refund": _cash_refund(sale), "reason": reason or ""},
-                        branch_id=sale["branch_id"], shift_id=return_shift_id if return_shift_id else _AUTO)
+        self._audit_row(
+            user, "return_sale",
+            "%s — استرداد %.2f (%s) — كاشير البيع: %s%s — أصناف: %s" % (
+                sale["invoice_no"], _refund, _refund_method, _seller or "-",
+                (" — " + reason) if reason else "", _items_txt or "-"),
+            entity="sale", entity_id=sale_id,
+            before={"status": sale["status"], "total": sale["total"]},
+            after={"status": "returned", "refund": _refund,
+                   "refund_method": _refund_method, "reason": reason or "",
+                   "items": _items_txt, "sold_by": _seller, "returned_by": user,
+                   "return_shift_id": return_shift_id},
+            branch_id=sale["branch_id"], shift_id=return_shift_id if return_shift_id else _AUTO)
         self.conn.commit()
 
     def sale_returns_for_shift(self, shift_id):

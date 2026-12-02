@@ -481,6 +481,15 @@ class CoreTabsMixin:
         btn_scan = PrimaryPushButton("إضافة بالباركود")
         btn_scan.clicked.connect(self.pos_scan)
         top.addWidget(btn_scan)
+        # v7.33: المرتجع من نفس شاشة الكاشير. الكاشير مش شايف تبويب
+        # التقارير (مخفي عنه)، فالزرار اللي كان هناك مكنش بيوصله أصلاً.
+        btn_ret = PushButton("مرتجع بيع")
+        try:
+            btn_ret.setStyleSheet("color: %s; font-weight: bold;" % self.pal["danger"])
+        except Exception:
+            pass
+        btn_ret.clicked.connect(self.return_sale_dialog)
+        top.addWidget(btn_ret)
         top.addStretch(1)
 
         tab.addWidget(top_card)
