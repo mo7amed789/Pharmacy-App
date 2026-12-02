@@ -1329,16 +1329,48 @@ class OpsTabsMixin:
         self._void_sale_row(dict(row), parent=self)
 
     def _void_sale_row(self, s, parent=None):
-        if not s or not self._admin_only_invoice():
+        """v7.33: مرتجع الفاتورة الكامل — بقى متاح للكاشير كمان.
+
+        تعديل محتوى الفاتورة (edit_invoice_dialog) لسه للمدير فقط. المرتجع
+        الكامل بيمشي للكاشير بشرطين بيحموا الدرج: وردية مفتوحة لنفسه،
+        وكل حاجة متسجلة في سجل النشاط باسمه بمبلغها وأصنافها.
+        """
+        if not s:
+            return False
+        if not self.is_admin and not self.current_shift:
+            messagebox.showwarning(
+                "غير مسموح",
+                "افتح وردية الأول — المرتجع بيتخصم من درج الوردية المفتوحة",
+                parent=parent or self)
             return False
         if s.get("status") != "completed":
             messagebox.showinfo("لا يمكن الحذف", "هذه الفاتورة مُرجعة بالفعل — لا يمكن حذفها مرة أخرى.", parent=parent or self)
             return False
+        # v7.33: المبلغ النقدي اللي بيخرج من الدرج فعلاً (نفس حساب
+        # database._cash_refund: الكاش بياخد المدفوع ناقص الباقي،
+        # الآجل اللي اتقبض منه بس، والكارت/المحفظة مش من الدرج).
+        try:
+            _m = s.get("payment_method")
+            if _m == "cash":
+                _refund = float(s.get("paid") or 0) - float(s.get("change_amount") or 0)
+            elif _m == "credit":
+                _refund = float(s.get("paid") or 0)
+            else:
+                _refund = 0.0
+        except (TypeError, ValueError):
+            _refund = 0.0
+        if self.current_shift:
+            _drawer = "بتتخصم من درج ورديتك الحالية (#%d)" % self.current_shift["id"]
+        else:
+            _drawer = "بتتخصم على وردية الفاتورة الأصلية — مفيش وردية مفتوحة دلوقتي"
         if not messagebox.askyesno(
-            "تأكيد حذف الفاتورة",
-            "حذف الفاتورة %s بمبلغ %s؟\n\n"
+            "تأكيد مرتجع الفاتورة",
+            "مرتجع للفاتورة %s بمبلغ %s؟\n\n"
             "كل الكميات ترجع للمخزون، وأي دين آجل على الفاتورة يُلغى، "
-            "وحالتها تصبح «مُرجعة».\nلا يمكن التراجع عن الحذف." % (s["invoice_no"], money(s["total"])),
+            "وحالتها تصبح «مُرجعة».\n"
+            "المرتجع بيتسجل باسم %s في سجل النشاط، والفلوس النقدية اللي بترد (%s) %s.\n"
+            "لا يمكن التراجع." % (s["invoice_no"], money(s["total"]), self.username,
+                                 money(_refund), _drawer),
             parent=parent or self,
         ):
             return False
