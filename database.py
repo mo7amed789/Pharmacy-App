@@ -587,6 +587,7 @@ class DB:
         self._migrate_v6_74()
         self._migrate_v6_82()
         self._migrate_v7_1()
+        self._migrate_v7_3()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1490,6 +1491,47 @@ class DB:
         if hcols and "prepaid_total" not in hcols:
             self.conn.execute(
                 "ALTER TABLE shifts ADD COLUMN prepaid_total REAL DEFAULT 0")
+        self.conn.commit()
+
+    def _migrate_v7_3(self):
+        """v7.3: الفلوس اللي بتدخل الدرج من غير فاتورة.
+
+        1) customer_payments: عمود shift_id + method. الدفعة اللي عميل
+           بيدفعها على حسابه كانت بتتسجل من غير وردية ومن غير طريقة دفع،
+           فالتقفيلة مكانتش بتشوفها والدرج يطلع زيادة بقيمتها. الصفوف
+           القديمة بتفضل زي ما هي، واللي من غير طريقة دفع بيتعامل كاش.
+        2) prepaid_receipts: إيصال استلام لطلبية «مدفوعة مقدماً» وقت ما
+           الفلوس تتقبض فعلاً (وقت الطلبية)، مش وقت التسليم.
+
+        إضافي بس: جدول جديد وعمودين، والبيانات القديمة ما بتتغيّرش."""
+        try:
+            self.conn.execute(
+                """CREATE TABLE IF NOT EXISTS prepaid_receipts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_id INTEGER,
+                    order_no TEXT DEFAULT '',
+                    shift_id INTEGER,
+                    kind TEXT DEFAULT 'in',
+                    amount REAL DEFAULT 0,
+                    method TEXT DEFAULT 'cash',
+                    user TEXT DEFAULT '',
+                    created_at TEXT DEFAULT '',
+                    branch_id INTEGER
+                )""")
+        except Exception:
+            pass
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(customer_payments)").fetchall()]
+        except Exception:
+            cols = []
+        if cols:
+            if "shift_id" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE customer_payments ADD COLUMN shift_id INTEGER")
+            if "method" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE customer_payments ADD COLUMN method TEXT DEFAULT 'cash'")
         self.conn.commit()
 
     def _migrate_v6_65(self):
@@ -3946,7 +3988,8 @@ class DB:
         return [dict(r) for r in rows]
 
     @_atomic
-    def customer_pay(self, customer_id, amount, user=""):
+    def customer_pay(self, customer_id, amount, user="", shift_id=None,
+                     method="cash"):
         try:
             amount = float(amount)
         except (TypeError, ValueError):
@@ -3965,14 +4008,27 @@ class DB:
                           (amount, customer_id))
         # v5.7: also write the payments ledger row so the payment
         # shows up in the customer's history.
+        # v7.3: طريقة الدفع والوردية بيتسجلوا — الكاش بيتحسب في درج
+        # الوردية اللي اتقبضت فيها، والكارت/المحفظة بيقلّلوا الرصيد
+        # وبيظهروا في التقارير من غير ما يلمسوا الدرج.
+        method = (method or "cash").strip().lower()
+        if method not in ("cash", "card", "wallet"):
+            raise ValueError("طريقة دفع غير صالحة")
         self.conn.execute(
-            "INSERT INTO customer_payments (customer_id, amount, user, created_at, branch_id) VALUES (?,?,?,?,?)",
+            "INSERT INTO customer_payments (customer_id, amount, user, created_at,"
+            " branch_id, shift_id, method) VALUES (?,?,?,?,?,?,?)",
             (customer_id, amount, user, _now(),
-             self.scope_branch if (self.scope_branch is not None and self.scope_branch >= 0) else None))
-        self._audit_row(user, "customer_payment", "customer %s paid %.2f" % (customer_id, amount),
+             self.scope_branch if (self.scope_branch is not None and self.scope_branch >= 0) else None,
+             shift_id, method))
+        self._audit_row(user, "customer_payment",
+                        "customer %s paid %.2f (%s, shift %s)" % (
+                            customer_id, amount, method,
+                            shift_id if shift_id is not None else "-"),
                         entity="customer", entity_id=customer_id,
                         before={"balance": float(row["balance"] or 0)},
-                        after={"balance": _round(float(row["balance"] or 0) - amount), "paid": amount})
+                        after={"balance": _round(float(row["balance"] or 0) - amount),
+                               "paid": amount, "method": method,
+                               "shift_id": shift_id})
         self.conn.commit()
 
     def customer_history(self, customer_id):
@@ -4224,6 +4280,31 @@ class DB:
             "SELECT COALESCE(SUM(total_refunded),0) r FROM sale_returns "
             "WHERE return_shift_id=?", (shift_id,)).fetchone()["r"]
         cash_collected -= float(refunds or 0)
+        # v7.3: كاش اتدفع على حساب عميل في الوردية دي — الفلوس في الدرج
+        # ومكانت بتتحسب قبل كده. اللي من غير طريقة دفع بيتعامل كاش.
+        try:
+            pays = c.execute(
+                """SELECT COALESCE(SUM(CASE WHEN COALESCE(method,'cash')='cash'
+                                     THEN amount ELSE 0 END),0) c,
+                          COALESCE(SUM(CASE WHEN COALESCE(method,'cash')<>'cash'
+                                     THEN amount ELSE 0 END),0) o
+                   FROM customer_payments WHERE shift_id=?""", (shift_id,)).fetchone()
+            payments_cash = float(pays["c"] or 0)
+            payments_other = float(pays["o"] or 0)
+        except Exception:
+            payments_cash = payments_other = 0.0
+        # v7.3: إيصالات «مدفوع مقدماً» اللي اتقبضت في الوردية دي، ناقص
+        # المرتجعات اللي اتدفعت منها — الدرج بيتبع الفلوس.
+        try:
+            pre = c.execute(
+                """SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE 0 END),0) i,
+                          COALESCE(SUM(CASE WHEN kind='refund' THEN amount ELSE 0 END),0) r
+                   FROM prepaid_receipts WHERE shift_id=?""", (shift_id,)).fetchone()
+            prepaid_in = float(pre["i"] or 0)
+            prepaid_refund = float(pre["r"] or 0)
+        except Exception:
+            prepaid_in = prepaid_refund = 0.0
+        cash_collected += payments_cash + prepaid_in - prepaid_refund
         expenses = c.execute(
             "SELECT COALESCE(SUM(amount),0) e FROM expenses WHERE shift_id=?",
             (shift_id,)).fetchone()["e"]
@@ -4246,6 +4327,10 @@ class DB:
                 "card_total": _round(card_total),
                 "wallet_total": _round(wallet_total),
                 "prepaid_total": _round(prepaid_total),
+                "payments_cash": _round(payments_cash),
+                "payments_other": _round(payments_other),
+                "prepaid_in": _round(prepaid_in),
+                "prepaid_refund": _round(prepaid_refund),
                 "credit_unpaid": _round(credit_unpaid),
                 "expenses": _round(float(expenses or 0)),
                 "expected_cash": expected,

@@ -1833,6 +1833,23 @@ class OpsTabsMixin:
             "(زيادة)" if diff > 0 else ("(عجز)" if diff < 0 else "(مطابق ✅)"),
             summ.get("closed_by") or self.username,
         )
+        # v7.3: تفصيل الفلوس اللي دخلت الدرج من غير فاتورة — دفعات على
+        # الحساب وإيصالات «مدفوع مقدماً». بتظهر بس لو فيه حاجة، عشان
+        # الوردية العادية تفضل زي ما هي بالحرف.
+        _pay_cash = float(summ.get("payments_cash") or 0)
+        _pay_other = float(summ.get("payments_other") or 0)
+        _pre_in = float(summ.get("prepaid_in") or 0)
+        _pre_ref = float(summ.get("prepaid_refund") or 0)
+        if _pay_cash or _pay_other or _pre_in or _pre_ref:
+            done_txt += "\n\nداخل الدرج من غير فاتورة:"
+            if _pay_cash:
+                done_txt += "\n- دفعات على الحساب (كاش): %s" % money(_pay_cash)
+            if _pre_in:
+                done_txt += "\n- إيصالات مدفوع مقدماً: %s" % money(_pre_in)
+            if _pre_ref:
+                done_txt += "\n- مرتجع مدفوع مقدماً (خرج): %s" % money(_pre_ref)
+            if _pay_other:
+                done_txt += "\n- دفعات كارت/محفظة (بره الدرج، بترجّع الدين بس): %s" % money(_pay_other)
         if summ.get("difference_note"):
             done_txt += "\nالسبب المسجّل: %s" % summ["difference_note"]
         if summ.get("no_shift_count"):

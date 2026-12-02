@@ -2803,16 +2803,61 @@ class CoreTabsMixin:
         win.exec()
 
     def customer_pay_dialog(self):
+        """v7.3: دفعة على الحساب — المبلغ + طريقة الدفع.
+
+        الكاش بس هو اللي بيتحسب في درج الوردية. الكارت والمحفظة بيقلّلوا
+        الدين وبيظهروا في الكشف، بس مش بيزوّدوا عدّ النقدية. الشاشة
+        الافتراضي فيها «كاش» زي الأول، فلو الكاشير مش بيفتكر يختار حاجة
+        السلوك ما اتغيّرش."""
         c = self._selected_customer()
         if not c:
             return
-        amt = messagebox.askfloat("دفعة على الحساب", "المبلغ الذي دفعه %s (دينه: %s):" % (c["name"], money(c["balance"])), parent=self)
-        if amt is None or amt <= 0:
-            return
-        try:
-            self.db.customer_pay(c["id"], amt, self.username)
-        except ValueError as e:
-            messagebox.showerror("خطأ", str(e), parent=self)
+        win = QDialog(self)
+        win.setWindowTitle("دفعة على الحساب: %s" % c["name"])
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        lay.addWidget(CaptionLabel("الدين الحالي: %s" % money(c["balance"])))
+        lay.addWidget(CaptionLabel("المبلغ المدفوع (ج.م):"))
+        e_amt = LineEdit()
+        e_amt.setPlaceholderText("%.2f" % float(c["balance"] or 0))
+        lay.addWidget(e_amt)
+        lay.addWidget(CaptionLabel("طريقة الدفع:"))
+        cb_method = ComboBox()
+        cb_method.addItem("كاش (بيتحسب في الدرج)", userData="cash")
+        cb_method.addItem("كارت (مش بيتحسب في الدرج)", userData="card")
+        cb_method.addItem("محفظة إلكترونية (مش بتتحسب في الدرج)", userData="wallet")
+        cb_method.setCurrentIndex(0)
+        lay.addWidget(cb_method)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        b_ok = PrimaryPushButton("تسجيل الدفعة")
+        b_no = PushButton("إلغاء")
+        row.addWidget(b_ok)
+        row.addWidget(b_no)
+        lay.addLayout(row)
+
+        def save():
+            amt = safe_float(e_amt.text())
+            if amt <= 0:
+                messagebox.showerror("خطأ", "أدخل مبلغ أكبر من صفر", parent=win)
+                return
+            try:
+                self.db.customer_pay(
+                    c["id"], amt, self.username,
+                    shift_id=self.current_shift["id"] if self.current_shift else None,
+                    method=cb_method.currentData() or "cash")
+            except ValueError as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            win.accept()
+
+        b_ok.clicked.connect(save)
+        b_no.clicked.connect(win.reject)
+        ui_theme.fit_dialog_widget(win, 380, 250)
+        if not win.exec():
             return
         self.cust_refresh()
         messagebox.showinfo("تم", "تم تسجيل الدفعة", parent=self)

@@ -303,9 +303,76 @@ def create_order(db, items, customer_name="", phone="", address="", area="",
              int(it.get("qty_units") or 0), float(it.get("unit_price") or 0),
              float(it.get("line_total") or 0), it.get("free_text", "")))
     db.conn.commit()
+    # v7.3: «مدفوع مقدماً» — الفلوس بتتسجل وقت ما تتقبض فعلاً (هنا)،
+    # مش وقت التسليم. الفاتورة بتتسجل وقت التسليم وبتفضل prepaid، فالدرج
+    # بيشوف الإيصال مرة واحدة والإيراد بيشوف الفاتورة مرة واحدة.
+    if (payment_mode or "cod") == "prepaid":
+        record_prepaid_receipt(db, oid, entered_by, shift_id, total, no)
     if hasattr(db, "audit"):
         db.audit(entered_by or "", "delivery_order_new", "%s total=%.2f" % (no, total))
     return oid
+
+
+def record_prepaid_receipt(db, order_id, user, shift_id, amount, order_no=""):
+    """v7.3: إيصال استلام لطلبية مدفوعة مقدماً — فلوس داخلة، مش بيع."""
+    try:
+        amount = float(amount or 0)
+    except (TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    if not shift_id:
+        try:
+            sh = db.open_shift_for(user or "") or db.active_shift_id()
+            shift_id = sh["id"] if isinstance(sh, dict) else sh
+        except Exception:
+            shift_id = None
+    cur = db.conn.execute(
+        """INSERT INTO prepaid_receipts
+           (order_id, order_no, shift_id, kind, amount, method, user, created_at)
+           VALUES (?,?,?,'in',?,'cash',?,?)""",
+        (order_id, order_no or "", shift_id, amount, user or "", _now()))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "prepaid_receipt",
+                 "%s in %.2f shift=%s" % (order_no or order_id, amount, shift_id))
+    return cur.lastrowid
+
+
+def refund_prepaid_receipt(db, order_id, user, shift_id=None, reason=""):
+    """v7.3: مرتجع طلبية مدفوعة مقدماً لسه ما اتسلّمتش — الفلوس بتخرج
+    من وردية الإلغاء، فدرج الوردية دي بينقص بقيمتها."""
+    o = get_order(db, order_id)
+    if not o or (o.get("payment_mode") or "cod") != "prepaid":
+        return None
+    if o.get("sale_id"):
+        return None                      # اتسلّمت: المرتجع بيمشي على الفاتورة
+    paid = db.conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE -amount END),0) s"
+        " FROM prepaid_receipts WHERE order_id=?", (order_id,)).fetchone()["s"]
+    already = db.conn.execute(
+        "SELECT COALESCE(SUM(amount),0) s FROM prepaid_receipts"
+        " WHERE order_id=? AND kind='refund'", (order_id,)).fetchone()["s"]
+    left = round(float(paid or 0) - float(already or 0), 2)
+    if left <= 0:
+        return None
+    if not shift_id:
+        try:
+            sh = db.open_shift_for(user or "") or db.active_shift_id()
+            shift_id = sh["id"] if isinstance(sh, dict) else sh
+        except Exception:
+            shift_id = None
+    cur = db.conn.execute(
+        """INSERT INTO prepaid_receipts
+           (order_id, order_no, shift_id, kind, amount, method, user, created_at)
+           VALUES (?,?,?,'refund',?,'cash',?,?)""",
+        (order_id, o.get("order_no") or "", shift_id, left, user or "", _now()))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "prepaid_refund",
+                 "%s out %.2f shift=%s %s" % (o.get("order_no") or order_id, left,
+                                               shift_id, reason or ""))
+    return cur.lastrowid
 
 
 def get_order(db, order_id):
@@ -340,13 +407,19 @@ def list_orders(db, status=None, day=None, limit=300):
     return [dict(r) for r in db.conn.execute(q, args).fetchall()]
 
 
-def set_status(db, order_id, status, user=""):
+def set_status(db, order_id, status, user="", shift_id=None):
     if status not in STATUSES:
         raise ValueError("حالة غير معروفة: %s" % status)
     db.conn.execute("UPDATE delivery_orders SET status=? WHERE id=?",
                     (status, order_id))
     db.conn.commit()
     if status in ("cancelled", "refused"):
+        # v7.3: طلبية مدفوعة مقدماً اتلغت قبل التسليم — الفلوس بترجع من
+        # وردية الإلغاء، فدرجها بينقص بقيمتها (مفيش فاتورة تتحاسب).
+        try:
+            refund_prepaid_receipt(db, order_id, user, shift_id, reason=status)
+        except Exception:
+            pass
         release_order_reservations(db, order_id, status, user)
     if hasattr(db, "audit"):
         db.audit(user or "", "delivery_order_status", "%s=%s" % (order_id, status))
@@ -1040,6 +1113,14 @@ def refuse_order(db, order_id, user, shift_id=None, reason=""):
         note = "اترجعت الفاتورة %s" % o["sale_id"]
     else:
         note = "مفيش فاتورة — البضاعة رجعت من غير حركة مخزون"
+        # v7.3: لو الطلبية كانت مدفوعة مقدماً والفلوس اتقبضت خلاص،
+        # المرتجع بيكتب إيصال استرداد في وردية الإلغاء — الدرج بينقص
+        # بقيمتها لأن الفلوس دي كانت دخلت الدرج وقت الحجز.
+        try:
+            refund_prepaid_receipt(db, order_id, user, shift_id,
+                                   reason=reason or "مرتجع دليفري")
+        except Exception:
+            pass
     db.conn.execute(
         "UPDATE delivery_orders SET status='refused' WHERE id=?", (order_id,))
     db.conn.commit()
