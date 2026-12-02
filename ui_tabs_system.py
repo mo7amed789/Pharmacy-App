@@ -1623,6 +1623,22 @@ class SystemTabsMixin:
         f.addWidget(c_sy)
         self.system_log_refresh()
 
+        # v7.36: ملف تشخيص بضغطة واحدة (للمدير، في الإعدادات بس)
+        if self.is_admin:
+            c_dg = CardWidget()
+            l_dg = QVBoxLayout(c_dg)
+            l_dg.setContentsMargins(14, 12, 14, 12)
+            l_dg.setSpacing(8)
+            l_dg.addWidget(StrongBodyLabel("🧰 ملف التشخيص"))
+            _dg_note = BodyLabel("بيحفظ ملف نصي واحد على سطح المكتب فيه رقم النسخة وسجلات البرنامج وآخر نشاط، "
+                                 "من غير كلمات سر أو PIN أو بيانات عملاء. ابعته للدعم لو حصلت مشكلة.")
+            _dg_note.setWordWrap(True)
+            l_dg.addWidget(_dg_note)
+            b_dg = PushButton("💾 اكتب ملف التشخيص")
+            b_dg.clicked.connect(self.write_diagnostic_file)
+            l_dg.addWidget(b_dg)
+            f.addWidget(c_dg)
+
         # Remote Monitoring Card (Owner)
         if self.is_admin:
             c_rm = CardWidget()
@@ -2545,6 +2561,19 @@ class SystemTabsMixin:
                 v = "%s (%s)" % (_bn.get(v, v), v)
             lines.append("%s: %s" % (k, v))
         det.setPlainText("\n".join(lines))
+
+    def write_diagnostic_file(self):
+        """v7.36: يكتب ملف التشخيص على سطح المكتب ويقول مكانه."""
+        try:
+            import re as _re
+            import diagnostics
+            m = _re.search(r"v\d+\.\d+", self.windowTitle() or "")
+            path = diagnostics.write_report(self.db, BASE, m.group(0) if m else "")
+        except Exception as e:
+            messagebox.showerror("ملف التشخيص", "تعذّر كتابة الملف: %s" % type(e).__name__, parent=self)
+            return
+        messagebox.showinfo("ملف التشخيص", "اتكتب الملف:\n%s\n\nمفيش فيه كلمات سر أو بيانات عملاء." % path,
+                            parent=self)
 
     def remote_refresh(self):
         try:
