@@ -614,6 +614,35 @@ def _send_raw_winspool(printer_name, data):
         return False, "خطأ في الطباعة المباشرة: %s" % e
 
 
+def shell_print(path):
+    """v7.02: تسليم الإيصال لطابعة ويندوز الافتراضية، بصدق في الرسالة.
+
+    المشكلة: os.startfile(path, "print") بيرجع أول ما البرنامج المسؤول
+    (Notepad/Word) يفتح — مش لما الورقة تطلع. فلو الطابعة مقفولة أو
+    مفيش ورق أو الكاشير لغى نافذة الطباعة، الدالة كانت بترجع نجاح
+    والبرنامج يقول «طُبعت» والعميل يمشي من غير إيصال. ولو مفيش طابعة
+    متثبتة أصلاً، البرنامج كان بيفتح نافذة خطأ ويندوز ويسيب الكاشير
+    مش فاهم حاجة.
+
+    دلوقتي: مفيش طابعة = رسالة واضحة، والملف محفوظ. ولو اتبعت، الرسالة
+    بتقول «اتبعتت للطباعة» مش «طُبعت» — لأن ده اللي إحنا متأكدين منه.
+
+    Returns (ok, msg)."""
+    if os.name != "nt":
+        return False, "الطباعة على طابعة ويندوز متاحة على ويندوز فقط"
+    try:
+        printers = list_windows_printers()
+    except Exception:
+        printers = []
+    if not printers:
+        return False, "مفيش طابعة متثبتة على الجهاز — الإيصال محفوظ على الكمبيوتر"
+    try:
+        os.startfile(path, "print")
+    except Exception as e:
+        return False, "لم تُطبع: %s" % e
+    return True, "اتبعتت للطباعة على الطابعة الافتراضية — راجع الطابعة قبل ما تسلّم العميل"
+
+
 def list_windows_printers():
     """Names of installed Windows printers (for the Settings dropdown).
     Returns [] on non-Windows or on any error — never raises."""
