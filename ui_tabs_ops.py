@@ -223,12 +223,46 @@ class OpsTabsMixin:
         top.addWidget(lbl)
         top.addStretch(1)
 
+        # v7.22: مين على رأس العمل دلوقتي — قبل قايمة الحضور والانصراف.
+        now_card = CardWidget()
+        nl = QVBoxLayout(now_card)
+        nl.setContentsMargins(12, 8, 12, 8)
+        nl.setSpacing(4)
+        lbl_now = StrongBodyLabel("على رأس العمل دلوقتي: —")
+        nl.addWidget(lbl_now)
+        tree_now = TableWidget()
+        ui_theme.configure_table(tree_now, ("الموظف", "الفرع", "حاضر من", "المدة"),
+                                 (140, 130, 150, 150), stretch_cols=(0,), min_height=110)
+        nl.addWidget(tree_now)
+
         filt = {}
         today = date.today().isoformat()
         tree = TableWidget()
         ui_theme.configure_table(tree, ("الموظف", "الفرع", "الحضور", "الانصراف", "الساعات", "ملاحظة"), (110, 120, 165, 165, 80, 180), stretch_cols=(5,), min_height=280)
 
+        def refresh_now():
+            try:
+                bid = self.db.scope_branch
+                rows_now = self.db.on_duty(bid if (bid or 0) > 0 else None)
+            except Exception:
+                rows_now = []
+            lbl_now.setText("على رأس العمل دلوقتي: %d" % len(rows_now))
+            if not rows_now:
+                ui_theme.set_table_rows(tree_now, [("لا يوجد أحد مسجّل حضور الآن", "—", "—", "—")])
+                return
+            ui_theme.set_table_rows(
+                tree_now,
+                [(
+                    (r.get("full_name") or r["username"]),
+                    r.get("branch_name") or "—",
+                    ar_datetime(r["check_in"]),
+                    ("%d ساعة %02d دقيقة" % (r["minutes"] // 60, r["minutes"] % 60))
+                    if r.get("minutes") is not None else "—",
+                ) for r in rows_now],
+            )
+
         def refresh():
+            refresh_now()
             op = self.db.attendance_open_for(self.username)
             lbl.setText(("حاضر منذ %s" % ar_datetime(op["check_in"])) if op else "لم يتم تسجيل حضور")
             d1 = filt["from"].text().strip() if filt else (date.today() - timedelta(days=30)).isoformat()
@@ -316,6 +350,7 @@ class OpsTabsMixin:
             top.addWidget(b_man)
 
         lay.addLayout(top)
+        lay.addWidget(now_card)
         if self.is_admin:
             fr = QHBoxLayout()
             fr.addWidget(BodyLabel("الموظف (فارغ = الكل):"))
