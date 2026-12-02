@@ -947,7 +947,29 @@ def _items_spec(db, order_id):
             qty = float(it.get("qty_units") or 0)
         if qty <= 0:
             raise ValueError("فيه صنف بكمية صفر")
-        spec.append({"drug_id": it["drug_id"], "unit": unit, "qty": qty})
+        # v6.99: الطلبية بتتحاسب بسعرها هي، مش بسعر الرف النهارده.
+        # السعر والخصم اتسجلوا وقت الطلبية (اللي العميل اتقاله والسواق
+        # بيحصّل عليه)، فبنمرّرهم للفاتورة. تغيير سعر الرف بعد كده
+        # مايلزمش يغيّر فاتورة عميل ولا يخلّي درج الشيفت ناقص.
+        # لو الطلبية القديمة مفيهاش سعر مسجّل، بنسيب الدالة تاخد سعر
+        # الكتالوج — التسليم مايقفش عشان خانة ناقصة.
+        spec_item = {"drug_id": it["drug_id"], "unit": unit, "qty": qty}
+        try:
+            up = float(it.get("unit_price") or 0)
+        except (TypeError, ValueError):
+            up = 0.0
+        qty_disp = float(it.get("qty_display") or 0)
+        if up > 0 and qty_disp > 0:
+            spec_item["unit_price"] = up
+            try:
+                lt = float(it.get("line_total") or 0)
+            except (TypeError, ValueError):
+                lt = up * qty_disp
+            gross = round(up * qty_disp, 2)
+            disc = round(gross - lt, 2)
+            if 0 < disc <= gross:
+                spec_item["discount"] = disc
+        spec.append(spec_item)
     if not spec:
         raise ValueError("الطلبية فاضية")
     return spec
@@ -969,14 +991,20 @@ def deliver_order(db, order_id, user, shift_id=None):
     if o.get("sale_id"):
         raise ValueError("الطلبية دي اتسجلت فاتورة خلاص")
     spec = _items_spec(db, order_id)
+    # ملاحظة: طرق الدفع في شاشة الطلبية «كاش عند التسليم» بس، فالاتنين
+    # كاش. لو اتضافت طريقة تانية (فيزا/تحويل) لازم السطر ده يتغيّر قبلها،
+    # وإلا الفاتورة هتتسجل كاش وهي مش كاش.
     method = "cash" if (o.get("payment_mode") or "cod") == "cod" else "cash"
     sale_id, invoice_no, total, change = db.create_sale_from_items(
         user, spec, payment_method=method, shift_id=shift_id,
         source="delivery")
+    # v6.99: total بتاع الطلبية مابيتغيّرش — ده رقم العرض اللي العميل
+    # وافق عليه واللي السواق حصّل عليه. الفاتورة بقت بتتطابق معاه، فمفيش
+    # داعي نكتب فوقه.
     db.conn.execute(
         "UPDATE delivery_orders SET status='delivered', delivered_at=?,"
-        " sale_id=?, deliver_shift_id=?, total=? WHERE id=?",
-        (_now(), sale_id, shift_id, float(total), order_id))
+        " sale_id=?, deliver_shift_id=? WHERE id=?",
+        (_now(), sale_id, shift_id, order_id))
     db.conn.commit()
     # v6.75: الحجز بيتاكل هنا — البيع نفسه هو اللي حرّك المخزون مرة واحدة،
     # فلو سيبنا الحجز مفتوح كان هيتحسب مرتين.
