@@ -1391,6 +1391,34 @@ class DB:
         self.conn.commit()
         return c.lastrowid
 
+    def on_duty(self, branch_id=None):
+        """v7.22: مين على رأس العمل دلوقتي — سجلات الحضور المفتوحة بس.
+
+        قراءة فقط. branch_id=None يعني كل الفروع (المدير)، وأي رقم يعني
+        الفرع ده بس. المدة بالدقايق من وقت الحضور لحد دلوقتي.
+        """
+        q = ("SELECT a.id, a.username, a.branch_id, a.check_in,"
+             " COALESCE(u.full_name,'') AS full_name, COALESCE(u.role,'') AS role,"
+             " COALESCE(b.name,'') AS branch_name"
+             " FROM attendance a"
+             " LEFT JOIN users u ON u.username=a.username"
+             " LEFT JOIN branches b ON b.id=a.branch_id"
+             " WHERE a.check_out=''")
+        args = []
+        if branch_id is not None:
+            q += " AND a.branch_id=?"
+            args.append(int(branch_id))
+        rows = []
+        now = datetime.now()
+        for r in self.conn.execute(q + " ORDER BY a.check_in", args).fetchall():
+            d = dict(r)
+            try:
+                d["minutes"] = max(0, int((now - datetime.fromisoformat(d["check_in"])).total_seconds() // 60))
+            except (ValueError, TypeError):
+                d["minutes"] = None
+            rows.append(d)
+        return rows
+
     def attendance_report(self, actor, date_from, date_to, username=None):
         """Admin: anyone (or all). Anyone else: only their own rows."""
         if self.user_role(actor) != "admin":
