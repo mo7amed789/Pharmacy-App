@@ -126,13 +126,13 @@ class TestRestore(unittest.TestCase):
         ok, detail = rc.check_file(safe)
         self.assertTrue(ok, detail)
 
-    def test_no_live_replace_in_this_module(self):
-        # الملف ده مش مسموح له يلمس قاعدة البيانات الشغّالة — الاستبدال
-        # جزء منفصل ومحتاج موافقة قبل ما يتبني.
-        with open(os.path.join(APP, "restore_core.py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertNotIn("shutil.copyfile(src, db_path", src)
-        self.assertNotIn("os.replace(", src)
+    def test_no_restore_is_ever_automatic(self):
+        # v7.16: الاستبدال بقى موجود (replace_live) لكنه مش بيتنادى من
+        # التشغيل — الاستعادة قرار بني آدم من الإعدادات بس.
+        with open(os.path.join(APP, "main.py"), encoding="utf-8") as f:
+            startup = f.read()
+        self.assertNotIn("restore_core", startup)
+        self.assertNotIn("replace_live", startup)
 
     def test_version_at_least_7_15(self):
         with open(os.path.join(APP, "main.py"), encoding="utf-8") as f:
