@@ -133,7 +133,8 @@ def main():
                  "test_attendance_v722.py",
                  "test_branch_scope_v723.py",
                  "test_shift_roster_v724.py",
-                 "test_adopt_stock_v725.py"):
+                 "test_adopt_stock_v725.py",
+                 "test_role_guard_v726.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
