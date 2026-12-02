@@ -80,11 +80,16 @@ class TestDeliver(unittest.TestCase):
             delivery.deliver_order(db, oid, "هبة")
 
     def test_deliver_twice_refused(self):
+        """v7.10: النداء التاني مبقاش يرفع استثناء — بيرجّع نفس الفاتورة
+        (idempotent) عشان جهازين مايعملوش فاتورتين. المضمون اللي الاختبار
+        ده موجود عشانه (فاتورة واحدة) لسه متأكد منه هنا وفي v7.10."""
         db, drug_id = setup_db()
         oid, _d = make_order(db, drug_id)
-        delivery.deliver_order(db, oid, "هبة")
-        with self.assertRaises(ValueError):
-            delivery.deliver_order(db, oid, "هبة")
+        first = delivery.deliver_order(db, oid, "هبة")
+        second = delivery.deliver_order(db, oid, "هبة")
+        self.assertEqual(first["sale_id"], second["sale_id"])
+        self.assertEqual(db.conn.execute(
+            "SELECT COUNT(*) c FROM sales WHERE source='delivery'").fetchone()["c"], 1)
 
     def test_order_without_drug_cannot_be_sold(self):
         db, drug_id = setup_db()

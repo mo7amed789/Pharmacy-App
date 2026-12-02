@@ -35,6 +35,9 @@ STATUSES = ("new", "preparing", "ready", "out", "delivered", "refused", "cancell
 
 AR_STATUS = {
     "new": "جديد",
+    # v7.10: حالة داخلية بس — بتتكتب جوه معاملة التسليم عشان جهازين مايسلّموش
+    # نفس الطلبية. مش في STATUSES فمش بتظهر في أي قائمة اختيار.
+    "delivering": "جاري التسليم",
     "preparing": "بيتحضّر",
     "ready": "جاهز",
     "out": "مع السواق",
@@ -1097,42 +1100,111 @@ def _items_spec(db, order_id):
     return spec
 
 
+def _begin_immediate(db):
+    """v7.10: خد قفل الكتابة قبل أي قراءة، عشان جهازين مايقراوش نفس الحالة.
+
+    لو الاتصال أصلاً جوه معاملة (نداء قديم أو اختبار) بنكمّل عادي — القفل
+    موجود بالفعل."""
+    try:
+        db.conn.execute("BEGIN IMMEDIATE")
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
+def _existing_delivery(db, order):
+    """الطلبية اتسلّمت خلاص: نرجّع نفس الفاتورة بدل ما نعمل واحدة تانية."""
+    sale_id = order.get("sale_id")
+    invoice_no, total = "", 0.0
+    try:
+        row = db.conn.execute(
+            "SELECT invoice_no, total FROM sales WHERE id=?", (int(sale_id),)).fetchone()
+        if row:
+            invoice_no, total = row[0], float(row[1] or 0)
+    except Exception:
+        pass
+    # لو النصبة اتكتبت والفاتورة موجودة بس الحالة فضلت «جاري التسليم»
+    # (البرنامج اتقفل في النص)، بنكمّل التسجيل هنا.
+    if order.get("status") != "delivered":
+        try:
+            db.conn.execute(
+                "UPDATE delivery_orders SET status='delivered',"
+                " delivered_at=COALESCE(delivered_at, ?) WHERE id=?",
+                (_now(), order["id"]))
+            db.conn.commit()
+        except Exception:
+            pass
+    return {"sale_id": sale_id, "invoice_no": invoice_no, "total": total,
+            "already": True}
+
+
 def deliver_order(db, order_id, user, shift_id=None):
     """تسليم الطلبية = فاتورة بيع حقيقية.
 
     مبنعملش حساب تاني: بننادي نفس دالة البيع اللي الكاشير بيستخدمها
     (create_sale_from_items)، فالفيفو والخصم والربح وكاش الوردية
     كلهم من نفس المكان. لو البيع فشل، الطلبية مبتتغيرش.
+
+    v7.10 — تسليم واحد بس: جهازين (لابتوب + موبايل على نفس الشبكة) لو
+    سلّموا نفس الطلبية في نفس اللحظة كانوا بيعملوا فاتورتين: مخزون ناقص
+    مرتين وكاش زيادة مرتين. دلوقتي:
+      1. بناخد قفل الكتابة الأول (BEGIN IMMEDIATE) فالتاني يستنى.
+      2. بنعلّم الطلبية «جاري التسليم» بشرط إنها لسه «مع السواق» وملّهاش
+         فاتورة — الشرط ده هو اللي بيمنع التكرار، مش فحص في بايثون.
+      3. الفاتورة بتتسجل على نفس الاتصال، فأول commit بيحفظ الاتنين مع بعض.
+      4. اللي بيوصل متأخر بيلاقي sale_id موجود فيرجّع نفس الفاتورة.
     """
-    o = get_order(db, order_id)
-    if not o:
-        raise ValueError("الطلبية مش موجودة")
-    if o["status"] != "out":
-        raise ValueError("الطلبية دي مش مع سواق (حالتها: %s)"
-                         % AR_STATUS.get(o["status"], o["status"]))
-    if o.get("sale_id"):
-        raise ValueError("الطلبية دي اتسجلت فاتورة خلاص")
-    spec = _items_spec(db, order_id)
-    # ملاحظة: طرق الدفع في شاشة الطلبية «كاش عند التسليم» بس، فالاتنين
-    # كاش. لو اتضافت طريقة تانية (فيزا/تحويل) لازم السطر ده يتغيّر قبلها،
-    # وإلا الفاتورة هتتسجل كاش وهي مش كاش.
-    # v7.01: «مدفوع مقدماً» بقت طريقة دفع حقيقية (prepaid) مش كاش — الفلوس
-    # اتقبضت قبل التسليم فمش بتلمس درج الشيفت، وكانت بتتسجل كاش فالدرج
-    # يطلع ناقص بقيمة الطلبية. ورسوم التوصيل بتتسجل على الفاتورة بند باسمه،
-    # فإجمالي الفاتورة = اللي العميل دفعه بالقرش = اللي السواق بيحصّله.
-    method = "prepaid" if (o.get("payment_mode") or "cod") == "prepaid" else "cash"
-    fee = float(o.get("delivery_fee") or 0)
-    sale_id, invoice_no, total, change = db.create_sale_from_items(
-        user, spec, payment_method=method, shift_id=shift_id,
-        source="delivery", delivery_fee=fee)
-    # v6.99: total بتاع الطلبية مابيتغيّرش — ده رقم العرض اللي العميل
-    # وافق عليه واللي السواق حصّل عليه. الفاتورة بقت بتتطابق معاه، فمفيش
-    # داعي نكتب فوقه.
-    db.conn.execute(
-        "UPDATE delivery_orders SET status='delivered', delivered_at=?,"
-        " sale_id=?, deliver_shift_id=? WHERE id=?",
-        (_now(), sale_id, shift_id, order_id))
-    db.conn.commit()
+    _begin_immediate(db)
+    try:
+        o = get_order(db, order_id)
+        if not o:
+            raise ValueError("الطلبية مش موجودة")
+        if o.get("sale_id"):
+            res = _existing_delivery(db, o)
+            if hasattr(db, "audit"):
+                db.audit(user or "", "delivery_delivered_twice",
+                         "%s — رجّع الفاتورة %s" % (o["order_no"], res["invoice_no"]))
+            return res
+        if o["status"] != "out":
+            raise ValueError("الطلبية دي مش مع سواق (حالتها: %s)"
+                             % AR_STATUS.get(o["status"], o["status"]))
+        claimed = db.conn.execute(
+            "UPDATE delivery_orders SET status='delivering'"
+            " WHERE id=? AND status='out' AND (sale_id IS NULL OR sale_id='')",
+            (order_id,))
+        if claimed.rowcount != 1:
+            # جهاز تاني سبقنا في نفس اللحظة
+            db.conn.rollback()
+            fresh = get_order(db, order_id)
+            if fresh and fresh.get("sale_id"):
+                return _existing_delivery(db, fresh)
+            raise ValueError("الطلبية بتتسجل من جهاز تاني دلوقتي — أعد المحاولة")
+        spec = _items_spec(db, order_id)
+        # ملاحظة: طرق الدفع في شاشة الطلبية «كاش عند التسليم» بس، فالاتنين
+        # كاش. لو اتضافت طريقة تانية (فيزا/تحويل) لازم السطر ده يتغيّر قبلها،
+        # وإلا الفاتورة هتتسجل كاش وهي مش كاش.
+        # v7.01: «مدفوع مقدماً» بقت طريقة دفع حقيقية (prepaid) مش كاش — الفلوس
+        # اتقبضت قبل التسليم فمش بتلمس درج الشيفت، وكانت بتتسجل كاش فالدرج
+        # يطلع ناقص بقيمة الطلبية. ورسوم التوصيل بتتسجل على الفاتورة بند باسمه،
+        # فإجمالي الفاتورة = اللي العميل دفعه بالقرش = اللي السواق بيحصّله.
+        method = "prepaid" if (o.get("payment_mode") or "cod") == "prepaid" else "cash"
+        fee = float(o.get("delivery_fee") or 0)
+        sale_id, invoice_no, total, change = db.create_sale_from_items(
+            user, spec, payment_method=method, shift_id=shift_id,
+            source="delivery", delivery_fee=fee)
+        # v6.99: total بتاع الطلبية مابيتغيّرش — ده رقم العرض اللي العميل
+        # وافق عليه واللي السواق حصّل عليه. الفاتورة بقت بتتطابق معاه.
+        db.conn.execute(
+            "UPDATE delivery_orders SET status='delivered', delivered_at=?,"
+            " sale_id=?, deliver_shift_id=? WHERE id=?",
+            (_now(), sale_id, shift_id, order_id))
+        db.conn.commit()
+    except Exception:
+        try:
+            db.conn.rollback()
+        except Exception:
+            pass
+        raise
     # v6.75: الحجز بيتاكل هنا — البيع نفسه هو اللي حرّك المخزون مرة واحدة،
     # فلو سيبنا الحجز مفتوح كان هيتحسب مرتين.
     consume_order_reservations(db, order_id, user)
