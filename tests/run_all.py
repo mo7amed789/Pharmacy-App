@@ -142,7 +142,8 @@ def main():
                  "test_cashier_return_v733.py",
                  "test_attendance_shift_v734.py",
                  "test_email_report.py",
-                 "test_diagnostics_v736.py"):
+                 "test_diagnostics_v736.py",
+                 "test_drive_backup_v737.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",

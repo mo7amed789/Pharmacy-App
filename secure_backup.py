@@ -444,6 +444,11 @@ def run_daily(db, base, db_path):
             db.syslog("info", "backup", "secure_backup_ok", os.path.basename(res["path"]))
         except Exception:
             pass
+        try:   # v7.37: رفع اختياري على Drive — مفيش أي حاجة تحصل لو مش مفعّل
+            import drive_backup
+            drive_backup.after_backup(db, base, res)
+        except Exception:
+            pass
     else:
         db.set_setting(K_ERROR, res["msg"][:300])
         try:

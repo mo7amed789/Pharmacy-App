@@ -1506,6 +1506,41 @@ class SystemTabsMixin:
         f.addWidget(c_sb)
         QTimer.singleShot(400, self.secure_backup_refresh_status)
 
+        # v7.37: رفع النسخة المشفّرة على Google Drive — اختياري، مطفي افتراضياً (للمدير)
+        if self.is_admin:
+            c_dr = CardWidget()
+            l_dr = QVBoxLayout(c_dr)
+            l_dr.setContentsMargins(14, 12, 14, 12)
+            l_dr.setSpacing(8)
+            l_dr.addWidget(StrongBodyLabel("☁️ رفع النسخة المشفّرة على Google Drive (اختياري)"))
+            l_dr.addWidget(CaptionLabel(
+                "بيرفع نفس الملف المشفّر بس (مش بيانات مكشوفة)، ومفيش حاجة بتتبعت قبل ما "
+                "تفعّله وتربط الحساب. محتاج كلمة سر النسخة محفوظة."))
+            row_dr = QHBoxLayout()
+            row_dr.setSpacing(8)
+            self.btn_dr_client = PushButton("🧩 بيانات الربط")
+            self.btn_dr_client.clicked.connect(self.drive_set_client)
+            row_dr.addWidget(self.btn_dr_client)
+            self.btn_dr_connect = PushButton("🔗 اربط حساب Google")
+            self.btn_dr_connect.clicked.connect(self.drive_connect)
+            row_dr.addWidget(self.btn_dr_connect)
+            self.chk_dr_enabled = CheckBox("رفع كل نسخة")
+            self.chk_dr_enabled.stateChanged.connect(lambda _s: self.drive_toggle())
+            row_dr.addWidget(self.chk_dr_enabled)
+            self.btn_dr_now = PushButton("⬆️ ارفع آخر نسخة الآن")
+            self.btn_dr_now.clicked.connect(self.drive_upload_last)
+            row_dr.addWidget(self.btn_dr_now)
+            self.btn_dr_off = PushButton("⛔ افصل الحساب")
+            self.btn_dr_off.clicked.connect(self.drive_disconnect)
+            row_dr.addWidget(self.btn_dr_off)
+            row_dr.addStretch(1)
+            l_dr.addLayout(row_dr)
+            self.lbl_dr = CaptionLabel("")
+            self.lbl_dr.setWordWrap(True)
+            l_dr.addWidget(self.lbl_dr)
+            f.addWidget(c_dr)
+            QTimer.singleShot(500, self.drive_refresh_status)
+
         # Catalog Sources & Cloud Sync Card
         import catalog_sources
         catalog_sources.build_notice(f)
@@ -1935,6 +1970,132 @@ class SystemTabsMixin:
         except Exception as e:
             messagebox.showerror("خطأ", str(e), parent=self)
         self.secure_backup_refresh_status()
+
+    # ------------------------------------------------ v7.37 Google Drive
+    def drive_refresh_status(self):
+        if not hasattr(self, "lbl_dr"):
+            return
+        try:
+            import drive_backup
+            st = drive_backup.status(self.db, self._sb_base())
+            self.lbl_dr.setText(drive_backup.status_text(self.db, self._sb_base()))
+            self.chk_dr_enabled.blockSignals(True)
+            self.chk_dr_enabled.setChecked(st["enabled"])
+            self.chk_dr_enabled.blockSignals(False)
+        except Exception as e:
+            self.lbl_dr.setText("تعذر قراءة حالة Drive: %s" % type(e).__name__)
+
+    def _drive_bg(self, work, done):
+        """شغل بطيء (متصفح/شبكة) في thread، والنتيجة بترجع للشاشة بـQTimer — الشاشة مبتقفش.
+        الاتصال الأصلي اتعمل على الـmain thread وsqlite بيرفض يشتغل من thread تاني،
+        فالـthread الخلفي بيفتح اتصال خاص بيه ويقفله لما يخلص."""
+        import threading
+        db_path = self.db.path
+
+        def work_own_db():
+            from database import DB as _DB
+            db2 = None
+            try:
+                db2 = _DB(db_path)
+                return work(db2)
+            finally:
+                try:
+                    if db2 is not None:
+                        db2.close()
+                except Exception:
+                    pass
+        box = {}
+
+        def run():
+            try:
+                box["res"] = work_own_db()
+            except Exception as e:
+                box["err"] = e
+        threading.Thread(target=run, daemon=True, name="drive-ui").start()
+        tm = QTimer(self)
+        tm.setInterval(300)
+
+        def poll():
+            if "res" in box or "err" in box:
+                tm.stop()
+                done(box.get("res"), box.get("err"))
+        tm.timeout.connect(poll)
+        tm.start()
+        self._drive_timer = tm
+
+    def drive_set_client(self):
+        import drive_backup
+        cid = messagebox.askstring("بيانات الربط", "الصق الـClient ID:", parent=self,
+                                   initialvalue=self.db.get_setting(drive_backup.K_CLIENT_ID, "") or "")
+        if not cid or not cid.strip():
+            return
+        sec = messagebox.askstring("بيانات الربط", "الصق الـClient secret (بيتحفظ مشفّر):", parent=self, secret=True)
+        if not sec or not sec.strip():
+            return
+        try:
+            drive_backup.set_client(self.db, self._sb_base(), cid, sec)
+            self.db.audit(self.username, "drive_client_set", "")
+            messagebox.showinfo("تم", "اتحفظت بيانات الربط (الـsecret مشفّر).", parent=self)
+        except Exception as e:
+            messagebox.showerror("بيانات الربط", str(e), parent=self)
+        self.drive_refresh_status()
+
+    def drive_connect(self):
+        import drive_backup
+        if not drive_backup.has_client(self.db, self._sb_base()):
+            messagebox.showerror("ربط Google", "اكتب «بيانات الربط» الأول.", parent=self)
+            return
+        messagebox.showinfo("ربط Google", "هيتفتح المتصفح — اختار حساب Google ووافق. "
+                            "بعدها ارجع هنا (الشاشة مش هتقفل).", parent=self)
+
+        def done(_res, err):
+            if err:
+                messagebox.showerror("ربط Google", str(err) if isinstance(err, drive_backup.DriveError)
+                                     else "الربط ماتمش.", parent=self)
+            else:
+                self.db.audit(self.username, "drive_connected", "")
+                messagebox.showinfo("ربط Google", "اتربط الحساب. فعّل «رفع كل نسخة» لو عايز.", parent=self)
+            self.drive_refresh_status()
+        self._drive_bg(lambda db2: drive_backup.connect(db2, self._sb_base()), done)
+
+    def drive_toggle(self):
+        import drive_backup
+        on = self.chk_dr_enabled.isChecked()
+        if on and not drive_backup.is_connected(self._sb_base()):
+            messagebox.showerror("Drive", "اربط حساب Google الأول.", parent=self)
+            self.chk_dr_enabled.blockSignals(True)
+            self.chk_dr_enabled.setChecked(False)
+            self.chk_dr_enabled.blockSignals(False)
+            return
+        drive_backup.set_enabled(self.db, on)
+        self.db.audit(self.username, "drive_backup_on" if on else "drive_backup_off", "")
+        self.drive_refresh_status()
+
+    def drive_upload_last(self):
+        import drive_backup
+        import secure_backup
+        path = self.db.get_setting(secure_backup.K_PATH, "") or ""
+        if not path:
+            messagebox.showerror("Drive", "مفيش نسخة مشفّرة لسه — اعمل «نسخة مشفّرة الآن» الأول.", parent=self)
+            return
+        if not drive_backup.is_enabled(self.db):
+            messagebox.showerror("Drive", "فعّل «رفع كل نسخة» الأول.", parent=self)
+            return
+
+        def done(res, err):
+            ok = bool(res and res.get("ok"))
+            (messagebox.showinfo if ok else messagebox.showerror)(
+                "Drive", (res or {}).get("msg") or "الرفع ماتمش.", parent=self)
+            self.drive_refresh_status()
+        self._drive_bg(lambda db2: drive_backup.upload_now(db2, self._sb_base(), path), done)
+
+    def drive_disconnect(self):
+        import drive_backup
+        if not messagebox.askyesno("فصل الحساب", "تفصل حساب Google؟ النسخ اللي على Drive هتفضل زي ما هي.", parent=self):
+            return
+        drive_backup.disconnect(self.db, self._sb_base())
+        self.db.audit(self.username, "drive_disconnected", "")
+        self.drive_refresh_status()
 
     def secure_backup_now(self):
         try:
