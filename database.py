@@ -35,7 +35,21 @@ import threading
 from datetime import date, datetime, timedelta
 
 DB_NAME = "pharmacy.db"
-SCHEMA_VERSION = 1
+# v7.21: رقم إصدار الشكل اللي البرنامج ده بيفهمه. بيتكتب في ملف القاعدة
+# نفسه (PRAGMA user_version) آخر ما الترحيلات تخلص. لو الرقم اللي في الملف
+# أعلى من الرقم ده، يبقى القاعدة دي اتعملت بنسخة أحدث من البرنامج.
+SCHEMA_VERSION = 20
+
+
+class SchemaMismatchError(RuntimeError):
+    """القاعدة والبرنامج مش متفقين على رقم الإصدار — البرنامج بيقف بدل
+    ما يشتغل على شجرة نصّها متحدّث."""
+
+    def __init__(self, sentence, found=None, needed=None):
+        super().__init__(sentence)
+        self.sentence = sentence
+        self.found = found
+        self.needed = needed
 # v6.0 FINAL — FULL EMPTY install: True = this build ships with NO sample data.
 # On a fresh database it creates the schema + the two default users ONLY
 # (admin / cashier) and skips seeding the 60 sample drugs, the opening
@@ -623,6 +637,27 @@ class DB:
         if not init:
             return
         self.init_schema()
+        try:
+            self._run_migrations()
+        except SchemaMismatchError:
+            raise
+        except Exception as exc:
+            # v7.21: الترحيل وقع في النص — القاعدة وقفت على رقم قديم والبرنامج
+            # محتاج أحدث. بنقف هنا بدل ما نشتغل على شجرة نصّها متحدّث.
+            found = self._read_schema_version()
+            if found < SCHEMA_VERSION:
+                raise SchemaMismatchError(
+                    "التحديث مكانش كامل: القاعدة وقفت على إصدار %d والبرنامج محتاج إصدار %d — "
+                    "استرجع النسخة الاحتياطية اللي قبل التحديث أو أعد تشغيل التحديث."
+                    % (found, SCHEMA_VERSION), found, SCHEMA_VERSION)
+            raise
+        self._prune_audit_log()
+        self.seed_if_empty()
+        with DB._INIT_LOCK:
+            DB._INIT_DONE.add(os.path.abspath(self.path))
+
+    def _run_migrations(self):
+        """كل الترحيلات بالترتيب، وبعدها التحقق من رقم الإصدار (v7.21)."""
         self._migrate_v5()
         self._migrate_v5_5()
         self._migrate_v5_7()
@@ -640,10 +675,43 @@ class DB:
         self._migrate_v7_4()
         self._migrate_v7_18()
         self._migrate_v7_20()
-        self._prune_audit_log()
-        self.seed_if_empty()
-        with DB._INIT_LOCK:
-            DB._INIT_DONE.add(os.path.abspath(self.path))
+        self._check_schema_version()
+
+    def _read_schema_version(self):
+        try:
+            row = self.conn.execute("PRAGMA user_version").fetchone()
+            return int(row[0] or 0)
+        except Exception:
+            return 0
+
+    def _check_schema_version(self):
+        """v7.21: القاعدة والبرنامج لازم يتفقوا.
+
+        قاعدة أحدث من البرنامج = رجوع لنسخة قديمة بعد تحديث — بنقف بجملة
+        واحدة بتقول اللي اتلقى واللي محتاج. قاعدة أقدم من البرنامج =
+        التحديث العادي، فبنسيب الترحيلات تمشي وبنسجّل الرقم الجديد.
+        """
+        found = self._read_schema_version()
+        if found > SCHEMA_VERSION:
+            raise SchemaMismatchError(
+                "قاعدة البيانات دي أحدث من البرنامج (القاعدة إصدار %d والبرنامج بيفهم لحد إصدار %d) — "
+                "نصّب النسخة الأحدث من البرنامج أو استرجع النسخة الاحتياطية اللي قبل التحديث."
+                % (found, SCHEMA_VERSION), found, SCHEMA_VERSION)
+        if found < SCHEMA_VERSION:
+            try:
+                self.conn.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
+                self.conn.commit()
+            except Exception as exc:
+                raise SchemaMismatchError(
+                    "التحديث مكانش كامل: القاعدة على إصدار %d والبرنامج محتاج إصدار %d (%s) — "
+                    "استرجع النسخة الاحتياطية اللي قبل التحديث." % (found, SCHEMA_VERSION, exc),
+                    found, SCHEMA_VERSION)
+            if self._read_schema_version() != SCHEMA_VERSION:
+                raise SchemaMismatchError(
+                    "التحديث مكانش كامل: القاعدة وقفت على إصدار %d والبرنامج محتاج إصدار %d — "
+                    "استرجع النسخة الاحتياطية اللي قبل التحديث."
+                    % (self._read_schema_version(), SCHEMA_VERSION),
+                    self._read_schema_version(), SCHEMA_VERSION)
 
     @classmethod
     def ensure_initialized(cls, path=None):

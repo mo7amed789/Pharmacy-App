@@ -128,7 +128,8 @@ def main():
                  "test_admin_guard_v717.py",
                  "test_audit_chain_v718.py",
                  "test_no_default_pw_v719.py",
-                 "test_pin_v720.py"):
+                 "test_pin_v720.py",
+                 "test_schema_guard_v721.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
