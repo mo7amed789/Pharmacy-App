@@ -222,7 +222,9 @@ class CoreTabsMixin:
             # v6.62: تنبيه الصلاحية على درجتين (3 و6 شهور) — عتبات لكل صيدلية
             _exp = self.db.expiry_report()
             exp30 = _exp["expired"] + _exp["near"]
-            _rows, _tc, ts = self.db.report_inventory_value()
+            # v7.12: اللوحة عايزة رقم واحد بس (إجمالي البيع)، مش صف لكل
+            # صنف — على ١٠٠ ألف صنف الفرق ~٢٤٠ مللي في كل تحديث.
+            ts = self.db.inventory_totals()["sell_total"]
             self._kick_dash_ai()
             crit_text = str(getattr(self, "_dash_crit_count", "…"))
             vals = {
