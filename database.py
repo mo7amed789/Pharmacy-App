@@ -2375,6 +2375,8 @@ class DB:
         return pin
 
     def regenerate_mobile_pin(self):
+        # v7.26: تدوير PIN الموبايل بيقفل كل الهواتف الشغالة، فالمدير بس.
+        self._guard_admin()
         pin = "%06d" % (secrets.randbelow(900000) + 100000)
         self.set_setting("mobile_pin", pin)
         return pin
@@ -2694,7 +2696,14 @@ class DB:
         self.conn.commit()
 
     def create_user(self, username, password, role, full_name="", branch_id=None):
-        """Create a user with a PBKDF2 hash (v5.0). Raises on duplicate."""
+        """Create a user with a PBKDF2 hash (v5.0). Raises on duplicate.
+
+        v7.26: الحساب اللي بيعمل حسابات لازم يكون مدير. قبل كده كاشير
+        كان يقدر ينادي الدالة دي ويعمل لنفسه حساب مدير — تصعيد صلاحيات
+        من غير ما حد ياخد باله. النداءات الداخلية (أول تشغيل، سكربتات)
+        مالهاش مستخدم معروف، فبنسيبها زي ما هي.
+        """
+        self._guard_admin()
         if not (username or "").strip():
             raise ValueError("اسم المستخدم مطلوب")
         if username.strip().lower() == "mobile":
