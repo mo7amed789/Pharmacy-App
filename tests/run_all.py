@@ -125,7 +125,8 @@ def main():
                  "test_corrupt_v714.py",
                  "test_print_wording_v709.py", "test_restore_v715.py",
                  "test_replace_v716.py",
-                 "test_admin_guard_v717.py"):
+                 "test_admin_guard_v717.py",
+                 "test_audit_chain_v718.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
