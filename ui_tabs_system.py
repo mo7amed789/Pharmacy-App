@@ -153,6 +153,12 @@ class SystemTabsMixin:
         self.lbl_net_notice.setWordWrap(True)
         sl.addWidget(self.lbl_net_notice)
 
+        # v7.25: مخزون مش متعيّن لفرع — سطر للمدير بس، وبضغطة يفتح الاعتماد.
+        self.btn_unassigned = PushButton("")
+        self.btn_unassigned.setVisible(False)
+        self.btn_unassigned.clicked.connect(self.unassigned_stock_dialog)
+        sl.addWidget(self.btn_unassigned)
+
         sbtns = QHBoxLayout()
         self.btn_mobile_start = PrimaryPushButton("تشغيل السيرفر")
         self.btn_mobile_start.clicked.connect(self.mobile_toggle_server)
@@ -396,8 +402,87 @@ class SystemTabsMixin:
                 )
             self._mobile_update_labels()
             self._update_pin_notices()
+            self._update_unassigned_stock()
         except Exception:
             pass
+
+    def _update_unassigned_stock(self):
+        """v7.25: سطر واحد للمدير بعدد الأصناف اللي مش متعيّنة لفرع."""
+        try:
+            if not hasattr(self, "btn_unassigned"):
+                return
+            if not self.is_admin:
+                self.btn_unassigned.setVisible(False)
+                return
+            n = self.db.unassigned_stock_count()
+            if n > 0:
+                self.btn_unassigned.setText(
+                    "فيه %d صنف مش متعيّن لفرع — مش بيظهروا للكاشير. اضغط عشان تعتمدهم على فرع." % n)
+                self.btn_unassigned.setStyleSheet(f"color: {self.pal['warning']};")
+                self.btn_unassigned.setVisible(True)
+            else:
+                self.btn_unassigned.setVisible(False)
+        except Exception:
+            pass
+
+    def unassigned_stock_dialog(self):
+        """v7.25: المدير بيعتمد المخزون غير المعيّن على فرع بنفسه.
+
+        مفيش أي نقل تلقائي — الشاشة بتقول العدد والفرع اللي هياخدهم،
+        والحفظ بيحصل بس لما يدوس الزرار.
+        """
+        try:
+            n = self.db.unassigned_stock_count()
+        except Exception as e:
+            messagebox.showerror("خطأ", str(e), parent=self)
+            return
+        if n <= 0:
+            self._update_unassigned_stock()
+            return
+        branches = [b for b in self.db.list_branches(active_only=True)]
+        if not branches:
+            messagebox.showerror("خطأ", "مفيش فروع. اعمل فرع الأول من «🏬 الفروع».", parent=self)
+            return
+        win = QDialog(self)
+        win.setWindowTitle("اعتماد المخزون على فرع")
+        win.setLayoutDirection(Qt.RightToLeft)
+        win.setStyleSheet(ui_theme.window_qss())
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(StrongBodyLabel("فيه %d صنف مخزونهم مش متعيّن لفرع." % n))
+        lay.addWidget(CaptionLabel(
+            "الأصناف دي مابتفضلش ظاهرة للكاشير المحصور في فرع. اختار الفرع اللي "
+            "هياخدهم، ومفيش أي حاجة هتتغير قبل ما تدوس «اعتمدهم»."))
+        lay.addWidget(CaptionLabel("الفرع:"))
+        cb = ComboBox()
+        cb.addItems([b["name"] for b in branches])
+        lay.addWidget(cb)
+
+        def do_it():
+            idx = cb.currentIndex()
+            if idx < 0 or idx >= len(branches):
+                return
+            b = branches[idx]
+            if not messagebox.askyesno(
+                    "اعتماد المخزون",
+                    "هيتنقل %d صنف لفرع «%s». مفيش رجوع تلقائي بعد كده. أأكد؟" % (n, b["name"]),
+                    parent=win):
+                return
+            try:
+                moved = self.db.adopt_unassigned_stock(self.username, b["id"])
+            except (ValueError, PermissionError) as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            win.accept()
+            self._update_unassigned_stock()
+            messagebox.showinfo("تم", "اتعتمد %d صنف على فرع «%s»." % (moved, b["name"]), parent=self)
+
+        b_ok = PrimaryPushButton("اعتمدهم على الفرع ده")
+        b_ok.clicked.connect(do_it)
+        lay.addWidget(b_ok)
+        ui_theme.fit_dialog_widget(win, 520, 300)
+        win.exec()
 
     def _update_pin_notices(self):
         """v7.20: حالة الـ PIN المشترك + حقيقة الشبكة غير المشفّرة.
