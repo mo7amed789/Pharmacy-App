@@ -213,9 +213,10 @@ class LabelsV666(unittest.TestCase):
         import re
         with open(os.path.join(APP, "main.py"), encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"v6\.(\d+)", src)
+        m = re.search(r"v(\d+)\.(\d+)", src)
         self.assertTrue(m, "مفيش رقم إصدار في main.py")
-        self.assertGreaterEqual(int(m.group(1)), 66)
+        # v7.01: الإصدار طلع 7.x — المقارنة على (major, minor).
+        self.assertGreaterEqual((int(m.group(1)), int(m.group(2))), (6, 66))
         self.assertNotIn("v6.65", src)
 
     def test_labels_do_not_touch_stock_or_money(self):
