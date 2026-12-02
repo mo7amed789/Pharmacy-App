@@ -994,10 +994,15 @@ def deliver_order(db, order_id, user, shift_id=None):
     # ملاحظة: طرق الدفع في شاشة الطلبية «كاش عند التسليم» بس، فالاتنين
     # كاش. لو اتضافت طريقة تانية (فيزا/تحويل) لازم السطر ده يتغيّر قبلها،
     # وإلا الفاتورة هتتسجل كاش وهي مش كاش.
-    method = "cash" if (o.get("payment_mode") or "cod") == "cod" else "cash"
+    # v7.01: «مدفوع مقدماً» بقت طريقة دفع حقيقية (prepaid) مش كاش — الفلوس
+    # اتقبضت قبل التسليم فمش بتلمس درج الشيفت، وكانت بتتسجل كاش فالدرج
+    # يطلع ناقص بقيمة الطلبية. ورسوم التوصيل بتتسجل على الفاتورة بند باسمه،
+    # فإجمالي الفاتورة = اللي العميل دفعه بالقرش = اللي السواق بيحصّله.
+    method = "prepaid" if (o.get("payment_mode") or "cod") == "prepaid" else "cash"
+    fee = float(o.get("delivery_fee") or 0)
     sale_id, invoice_no, total, change = db.create_sale_from_items(
         user, spec, payment_method=method, shift_id=shift_id,
-        source="delivery")
+        source="delivery", delivery_fee=fee)
     # v6.99: total بتاع الطلبية مابيتغيّرش — ده رقم العرض اللي العميل
     # وافق عليه واللي السواق حصّل عليه. الفاتورة بقت بتتطابق معاه، فمفيش
     # داعي نكتب فوقه.
