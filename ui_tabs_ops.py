@@ -649,7 +649,13 @@ class OpsTabsMixin:
                 rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
             ui_theme.set_table_rows(self._inv_tree, rows)
             total = sum(s["total"] for s in self._inv_rows)
-            self._inv_count.setText("عدد الفواتير: %d — الإجمالي: %s" % (len(self._inv_rows), money(total)))
+            # v7.05: الشاشة بتجيب أول 500 فاتورة. لو العدد وصل السقف،
+            # لازم تتقال الحقيقة بدل ما الرقم يتقري كأنه كل الفواتير.
+            _cap = ""
+            if len(self._inv_rows) >= 500:
+                _cap = " (أول %d فاتورة — ضيّق التاريخ عشان تشوف الباقي)" % 500
+            self._inv_count.setText("عدد الفواتير: %d — الإجمالي: %s%s"
+                                    % (len(self._inv_rows), money(total), _cap))
         except Exception:
             pass
 
@@ -1300,8 +1306,13 @@ class OpsTabsMixin:
 
     def _run_extra_report(self, name, dfrom, dto, drug_id=None):
         """Return (title, header, rows, totals, subtitle) for one report."""
+        trunc_note = ""
         if name == "مبيعات العملاء":
             data = self.db.report_customer_sales(dfrom, dto)
+            # v7.05: التقرير بيجيب أول 500 عميل. لو العدد وصل السقف،
+            # الإجمالي ده مش إجمالي المدة كلها ولازم يتقال.
+            if len(data) >= 500:
+                trunc_note = " — أول 500 عميل فقط، الإجمالي مش كامل المدة"
             rows = [(r["customer"], r["invoices"], money(r["total"]),
                      money(r["paid"]), money(r["unpaid"])) for r in data]
             totals = [("عدد العملاء", len(data)),
@@ -1349,7 +1360,7 @@ class OpsTabsMixin:
             totals = [("عدد الفواتير المعلقة", len(data)), ("إجمالي المعلق", money(total))]
             header = ("فاتورة", "التاريخ", "العميل", "الإجمالي")
             return ("الفواتير المعلقة", header, rows, totals, "غير مقفلة")
-        return (name, header, rows, totals, "%s إلى %s" % (dfrom, dto))
+        return (name, header, rows, totals, "%s إلى %s%s" % (dfrom, dto, trunc_note))
 
     def extra_reports_dialog(self):
         win = QDialog(self)
