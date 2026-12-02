@@ -1922,6 +1922,7 @@ class DB:
         return name, factor, _round(sell_price)
 
     def add_drug_unit(self, drug_id, name, factor, sell_price):
+        self._guard_admin()  # v7.27: admin-only surface
         """Add one of the drug's own sale units. factor = how many smallest
         units this unit holds (a box of 20 tablets -> 20)."""
         # v6.94: أسعار الوحدات للمدير بس — نفس قاعدة أسعار الأصناف.
@@ -1947,6 +1948,7 @@ class DB:
         return uid
 
     def update_drug_unit(self, unit_id, name=None, factor=None, sell_price=None):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.94: تغيير سعر وحدة = تغيير سعر بيع — للمدير بس.
         self._guard_admin()
         row = self.conn.execute("SELECT * FROM drug_units WHERE id=?", (unit_id,)).fetchone()
@@ -1975,6 +1977,7 @@ class DB:
         return True
 
     def delete_drug_unit(self, unit_id):
+        self._guard_admin()  # v7.27: admin-only surface
         """Delete one of the drug's own units. Invoices already sold keep
         their own unit_label, so old receipts never change."""
         # v6.94: حذف وحدة بيغيّر أسعار البيع المتاحة — للمدير بس.
@@ -2021,6 +2024,7 @@ class DB:
         return ""
 
     def add_location(self, name, parent_id=None, code=""):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.95: أماكن الأصناف صلاحية مدير في الشاشة — الحماية هنا كمان.
         self._guard_admin()
         name = (name or "").strip()
@@ -2040,6 +2044,7 @@ class DB:
         return cur.lastrowid
 
     def update_location(self, loc_id, name=None, code=None):
+        self._guard_admin()  # v7.27: admin-only surface
         # v7.17: تعديل مكان كان مفتوح لأي مستخدم — الإضافة والحذف كانوا
         # محميين والتعديل لأ. تعديل مكان بيغيّر بيانات أساسية زي اسمه وكوده.
         self._guard_admin()
@@ -2060,6 +2065,7 @@ class DB:
         self.conn.commit()
 
     def delete_location(self, loc_id):
+        self._guard_admin()  # v7.27: admin-only surface
         """A place is deleted only when it is empty: no sub-places and no
         drugs in it. Moving stock around is the user's decision, not a
         side effect of deleting a shelf."""
@@ -2088,6 +2094,7 @@ class DB:
         return {r["location_id"]: int(r["n"]) for r in rows}
 
     def set_drug_location(self, drug_id, loc_id):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.95: أماكن الأصناف صلاحية مدير في الشاشة — الحماية هنا كمان.
         self._guard_admin()
         self.conn.execute("UPDATE drugs SET location_id=? WHERE id=?",
@@ -2110,6 +2117,7 @@ class DB:
         return []
 
     def add_dosage(self, code="", name_ar="", name_en="", values_text=""):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.95: الجرعات صلاحية مدير في الشاشة — الحماية هنا كمان.
         self._guard_admin()
         name_ar = (name_ar or "").strip()
@@ -2125,6 +2133,7 @@ class DB:
         return cur.lastrowid
 
     def update_dosage(self, dosage_id, code=None, name_ar=None, name_en=None, values_text=None):
+        self._guard_admin()  # v7.27: admin-only surface
         # v7.17: نفس الفجوة — إضافة الجرعة وحذفها محميين والتعديل مكانش.
         self._guard_admin()
         row = self.conn.execute("SELECT * FROM dosages WHERE id=?", (dosage_id,)).fetchone()
@@ -2146,6 +2155,7 @@ class DB:
         self.conn.commit()
 
     def delete_dosage(self, dosage_id):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.95: الجرعات صلاحية مدير في الشاشة — الحماية هنا كمان.
         self._guard_admin()
         used = self.conn.execute(
@@ -2346,6 +2356,7 @@ class DB:
                          "licence_enforce")
 
     def set_setting(self, key, value):
+        self._guard_admin()  # v7.27: admin-only surface
         # v6.90: الإعدادات اللي بتلمس الفلوس أو التنبيهات أو اسم الصيدلية
         # مكتوبة من شاشة المدير بس. الحماية هنا بتقفل طريق الـPython console
         # من غير ما تغيّر أي حاجة في شغل الكاشير (هو مش بيكتب المفاتيح دي).
@@ -2520,6 +2531,7 @@ class DB:
             pass
 
     def system_log_query(self, level="", component="", text="", limit=200):
+        self._guard_admin()  # v7.27: admin-only surface
         sql, args = "SELECT * FROM system_log WHERE 1=1", []
         if level:
             sql += " AND level=?"; args.append(level)
@@ -2532,6 +2544,7 @@ class DB:
         return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
 
     def export_logs_csv(self, path, kind="activity"):
+        self._guard_admin()  # v7.27: admin-only surface
         """Owner export (UTF-8 with BOM so Excel shows Arabic)."""
         if kind == "system":
             rows = self.conn.execute("SELECT * FROM system_log ORDER BY id").fetchall()
@@ -4217,6 +4230,7 @@ class DB:
 
     @_atomic
     def record_purchase(self, supplier_id, invoice_no, items, paid=0.0, user=""):
+        self._guard_admin()  # v7.27: admin-only surface
         """items: list of {drug, qty_boxes, buy_price(box), sell_price(box or None),
         batch_no, expiry}. Creates batches and updates stock + prices.
         v5.7: the supplier must exist; qty is a whole number of boxes
@@ -4300,6 +4314,7 @@ class DB:
 
     @_atomic
     def pay_supplier(self, supplier_id, amount, user=""):
+        self._guard_admin()  # v7.27: admin-only surface
         try:
             amount = float(amount)
         except (TypeError, ValueError):
@@ -4327,6 +4342,7 @@ class DB:
     @_atomic
     def create_purchase_return(self, supplier_id, drug_id, qty_units,
                                unit="pill", reason="", cashier="", batch_id=None):
+        self._guard_admin()  # v7.27: admin-only surface
         """STEP2 (2C): return stock to a supplier (expired / near-expiry /
         damaged). qty_units is in base units (pills); unit records the
         unit the qty was entered in (box/strip/pill). Deducts FEFO —
@@ -5203,6 +5219,7 @@ class DB:
         return out, _round(sum(float(r.get("total") or 0) for r in out))
 
     def close_pending_invoices(self, sale_ids, user=""):
+        self._guard_admin()  # v7.27: admin-only surface
         """Close (mark as printed) the given pending invoices. Audited, and
         it only stamps printed_at - no total, item or stock value moves."""
         ids = [int(i) for i in (sale_ids or [])]
@@ -5283,11 +5300,13 @@ class DB:
                 "sell_total": _round(row["sell_total"] or 0)}
 
     def audit_list(self, limit=200):
+        self._guard_admin()  # v7.27: admin-only surface
         rows = self.conn.execute(
             "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     def audit_query(self, text="", action="", user="", limit=200):
+        self._guard_admin()  # v7.27: admin-only surface
         """v6.13: سجل التدقيق بفلاتر — نص حر (في التفاصيل أو المستخدم)،
         نوع الإجراء، المستخدم، وحد أقصى للصفوف (الأحدث أولاً)."""
         sql = "SELECT * FROM audit_log WHERE 1=1"
@@ -5306,16 +5325,19 @@ class DB:
         return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
 
     def audit_actions(self):
+        self._guard_admin()  # v7.27: admin-only surface
         """أنواع الإجراءات الموجودة فعلاً في السجل (لقائمة الفلتر)."""
         rows = self.conn.execute(
             "SELECT DISTINCT action FROM audit_log ORDER BY action").fetchall()
         return [r[0] for r in rows]
 
     def audit_count(self):
+        self._guard_admin()  # v7.27: admin-only surface
         return self.conn.execute("SELECT COUNT(*) c FROM audit_log").fetchone()["c"]
 
     # ---------- CSV import / export / backup ----------
     def export_drugs_csv(self, path):
+        self._guard_admin()  # v7.27: admin-only surface
         rows = self.conn.execute("SELECT * FROM drugs WHERE active=1 ORDER BY trade_en").fetchall()
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
@@ -5444,6 +5466,7 @@ class DB:
             return False
 
     def backup(self, suffix=""):
+        self._guard_admin()  # v7.27: admin-only surface
         """v5.0: atomic backup via the sqlite3 backup API (no torn copy
         of a live DB), integrity-checked, and pruned to the newest 10
         backups (pre-migration backups are always kept). Backups live
