@@ -57,6 +57,7 @@ from database import (
     unit_label,
     unit_price,
     units_for_qty,
+    units_per_box,
 )
 import report_tools
 import ui_dialogs as messagebox
@@ -224,7 +225,11 @@ class CoreTabsMixin:
             exp30 = _exp["expired"] + _exp["near"]
             # v7.12: اللوحة عايزة رقم واحد بس (إجمالي البيع)، مش صف لكل
             # صنف — على ١٠٠ ألف صنف الفرق ~٢٤٠ مللي في كل تحديث.
-            ts = self.db.inventory_totals()["sell_total"]
+            # v7.31: نفس النداء بيدّي عدد الأصناف كمان — الرقم ده كان بيتحسب
+            # من متغير `_rows` اتشال في v7.12، والاسم القديم فضل في السطر اللي
+            # تحت، فكل تحديث للوحة كان بيرمي NameError في صمت.
+            _it = self.db.inventory_totals()
+            ts = _it["sell_total"]
             self._kick_dash_ai()
             crit_text = str(getattr(self, "_dash_crit_count", "…"))
             vals = {
@@ -248,7 +253,7 @@ class CoreTabsMixin:
                 "expiry": "منتهية أو تنتهي خلال %d يوم  •  و%d أخرى خلال %d يوم" % (
                     _exp["near_days"], len(_exp["far"]), _exp["far_days"]),
                 "critical": "مخزون يكفي 3 أيام أو أقل",
-                "inv_value": "عدد الأصناف: %d" % len(_rows),
+                "inv_value": "عدد الأصناف: %d" % _it["items"],
             }
             for key, card in self.dash_cards.items():
                 card.set_values(vals.get(key, "—"), subs.get(key, ""))
@@ -282,6 +287,33 @@ class CoreTabsMixin:
                 al_styles.append((p["success"], p["success_bg"]))
             ui_theme.set_table_rows(self.tree_dash_alerts, al_rows, al_styles)
             self.update_topbar()
+        except Exception as exc:
+            # v7.31: ده كان `except Exception: pass`. NameError واحد هنا خلّى
+            # كل كروت اللوحة «—» من غير أي أثر في error.log من v7.12 لحد v7.30.
+            # بنسجّل التفاصيل مرة واحدة في الجلسة، وبنقول على الشاشة إن الأرقام
+            # مش محدَّثة، والواجهة بتفضل شغالة.
+            self._dash_refresh_failed(exc)
+
+    def _dash_refresh_failed(self, exc):
+        """v7.31: فشل تحديث اللوحة — يتسجل في error.log ويظهر على الشاشة."""
+        code, sentence = "----", ""
+        try:
+            import errors as _errors
+            code, sentence = _errors.friendly(exc, "refresh_dashboard")
+        except Exception:
+            pass
+        if not getattr(self, "_dash_err_logged", False):
+            self._dash_err_logged = True
+            try:
+                import errors as _errors
+                _errors.log_exception(
+                    exc, context="ui_tabs_core.refresh_dashboard", code=code)
+            except Exception:
+                pass
+        try:
+            self.lbl_dash_date.setText(
+                "اليوم: %s  •  تعذّر تحديث الأرقام — التفاصيل في error.log  •  كود %s"
+                % (ar_date(date.today()), code))
         except Exception:
             pass
 
