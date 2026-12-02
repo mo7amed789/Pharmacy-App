@@ -1850,6 +1850,10 @@ class OpsTabsMixin:
                 done_txt += "\n- مرتجع مدفوع مقدماً (خرج): %s" % money(_pre_ref)
             if _pay_other:
                 done_txt += "\n- دفعات كارت/محفظة (بره الدرج، بترجّع الدين بس): %s" % money(_pay_other)
+            _pre_ref_other = float(summ.get("prepaid_refund_other") or 0)
+            if _pre_ref_other:
+                done_txt += ("\n- مرتجع مدفوع مقدماً كارت/محفظة (بره الدرج): %s"
+                             % money(_pre_ref_other))
         if summ.get("difference_note"):
             done_txt += "\nالسبب المسجّل: %s" % summ["difference_note"]
         if summ.get("no_shift_count"):
