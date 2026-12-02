@@ -12,6 +12,7 @@ ui_tabs_system) كانت بتقبل ملف SQLite عادي بس. النسخ ال
 مسؤولية منفصلة (replace_live) ومش بتتنادى غير بعد ما الإثبات يخلص.
 """
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -207,19 +208,26 @@ def compare_with(source_db, restored_db):
     return diffs
 
 
-def safety_copy(db_path, base_dir=None):
-    """نسخة أمان من قاعدة البيانات الشغّالة قبل أي استبدال.
-
-    بترجّع المسار اللي المستخدم لازم يتقاله. بترمي RestoreError لو فشلت.
-    """
+def safety_dest(db_path, base_dir=None, now=None):
+    """المسار اللي نسخة الأمان هتتكتب فيه — معروف قبل ما تتاخد."""
     base_dir = base_dir or os.path.dirname(os.path.abspath(db_path))
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
     dest = os.path.join(base_dir, "pharmacy.db.before-restore-%s" % stamp)
     i = 1
     while os.path.exists(dest):
         i += 1
         dest = os.path.join(base_dir,
                             "pharmacy.db.before-restore-%s-%d" % (stamp, i))
+    return dest
+
+
+def safety_copy(db_path, base_dir=None, dest=None):
+    """نسخة أمان من قاعدة البيانات الشغّالة قبل أي استبدال.
+
+    بترجّع المسار اللي المستخدم لازم يتقاله. بترمي RestoreError لو فشلت.
+    """
+    if not dest:
+        dest = safety_dest(db_path, base_dir)
     try:
         for suffix in ("", "-wal", "-shm"):
             p = db_path + suffix
@@ -251,3 +259,151 @@ def verify_for_restore(src, password=None, scratch_dir=None):
     finally:
         if not keep:
             shutil.rmtree(scratch, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# v7.16: الاستبدال الفعلي لقاعدة البيانات الشغّالة.
+#
+# القاعدة اللي الملف ده ملتزم بيها: الملف الشغّال مش بيغيب من مكانه ولا لحظة.
+# عشان كده مش بنعمل "نقل" للملف القديم — بنعمل نسخة أمان، وبنحط الجديد في
+# مكانه بـos.replace (عملية واحدة على نفس القرص)، وبعدين بنفحصه. أي فشل في أي
+# خطوة بيرجّع القديم زي ما كان.
+# ---------------------------------------------------------------------------
+
+# خطاف للاختبارات بس — بيتحدد بـ_inject_failure وبيفضل None في التشغيل.
+_FAIL_AT = {"point": None}
+
+
+def _inject_failure(point):
+    """للاختبارات: يخلي الاستبدال يفشل عند نقطة معينة."""
+    _FAIL_AT["point"] = point
+
+
+def _tick(point):
+    if _FAIL_AT.get("point") == point:
+        _FAIL_AT["point"] = None
+        raise RestoreError("فشل مُفتعل للاختبار عند %s" % point)
+
+
+def replace_live(db_path, restored_path, base_dir=None, safety_path=None):
+    """يستبدل قاعدة البيانات الشغّالة بالملف المستعاد.
+
+    لازم تكون قاعدة البيانات مقفولة قبل النداء (المستدعي مسؤول عن القفل
+    وإعادة الفتح). بيرجّع dict فيه safety (مسار نسخة الأمان).
+
+    أي فشل = RestoreError، والملف الشغّال بيفضل موجود وقابل للفتح زي ما كان.
+    """
+    db_path = os.path.abspath(db_path)
+    restored_path = os.path.abspath(restored_path)
+    if db_path == restored_path:
+        raise RestoreError("الملف المستعاد هو نفسه الملف الشغّال — مفيش حاجة اتعملت")
+    if not os.path.exists(restored_path):
+        raise RestoreError("الملف المستعاد مش موجود — مفيش حاجة اتغيرت")
+    ok, detail = check_file(restored_path)
+    if not ok:
+        raise RestoreError(detail)
+
+    # 1) نسخة أمان أول حاجة — لو فشلت، مفيش أي حاجة اتلمست.
+    safety = safety_copy(db_path, base_dir, dest=safety_path)
+    _tick("after_safety")
+
+    staged = db_path + ".restore-new"
+    old = db_path + ".restore-old"
+    for p in (staged, old):
+        _remove(p)
+    try:
+        shutil.copyfile(restored_path, staged)
+        with open(staged, "rb+") as f:
+            os.fsync(f.fileno())
+        _tick("after_stage")
+
+        # 2) نسخة من القديم جنبه (مش نقله) — عشان الملف ما يغيبش ولا لحظة.
+        shutil.copyfile(db_path, old)
+        for suffix in ("-wal", "-shm"):
+            if os.path.exists(db_path + suffix):
+                shutil.copyfile(db_path + suffix, old + suffix)
+        _tick("after_old_copy")
+
+        # 3) الجديد مكان القديم في عملية واحدة.
+        os.replace(staged, db_path)
+        _tick("after_replace")
+
+        # 4) أي WAL قديم بقى بتاع ملف تاني — لازم يتشال قبل أي فتح.
+        for suffix in ("-wal", "-shm"):
+            try:
+                os.unlink(db_path + suffix)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+
+        ok, detail = check_file(db_path)
+        if not ok:
+            raise RestoreError(detail)
+        _tick("after_check")
+    except Exception as exc:
+        _rollback(db_path, old)
+        if isinstance(exc, RestoreError):
+            raise
+        raise RestoreError(_plain(exc))
+    finally:
+        _remove(staged)
+
+    _remove(old)
+    # v7.16: نسخ الأمان مبتتراكمش للأبد — بنسيب أحدث خمسة بس، وبعد نجاح
+    # الاستعادة فقط. نسخة الاستعادة الحالية مستثناة دايماً.
+    try:
+        prune_safety_copies(db_path, SAFETY_KEEP, exclude=safety)
+    except Exception:
+        pass
+    return {"safety": safety, "path": db_path}
+
+
+SAFETY_KEEP = 5
+
+
+def prune_safety_copies(db_path, keep=SAFETY_KEEP, exclude=None):
+    """يسيب أحدث keep نسخ أمان وبيمسح الأقدم. بيتنادى بعد استعادة ناجحة بس."""
+    base_dir = os.path.dirname(os.path.abspath(db_path))
+    excl = os.path.abspath(exclude) if exclude else None
+    groups = {}
+    try:
+        names = os.listdir(base_dir)
+    except OSError:
+        return []
+    for name in names:
+        if not name.startswith("pharmacy.db.before-restore-"):
+            continue
+        stem = re.sub(r"-(wal|shm)$", "", name)
+        groups.setdefault(stem, []).append(os.path.join(base_dir, name))
+    stems = sorted(groups)
+    keep = max(1, int(keep or SAFETY_KEEP))
+    removed = []
+    for stem in (stems[:-keep] if len(stems) > keep else []):
+        files = groups[stem]
+        if excl and any(os.path.abspath(f) == excl for f in files):
+            continue
+        for f in files:
+            try:
+                os.unlink(f)
+                removed.append(os.path.basename(f))
+            except OSError:
+                pass
+    return removed
+
+
+def _rollback(db_path, old):
+    """يرجّع الملف القديم مكانه. بيحاول على قد ما يقدر ومش بيرمي."""
+    try:
+        if os.path.exists(old):
+            os.replace(old, db_path)
+            for suffix in ("-wal", "-shm"):
+                if os.path.exists(old + suffix):
+                    try:
+                        os.replace(old + suffix, db_path + suffix)
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    finally:
+        _remove(old)

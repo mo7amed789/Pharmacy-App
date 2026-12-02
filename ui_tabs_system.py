@@ -1804,22 +1804,79 @@ class SystemTabsMixin:
         self.show_banner("💾 تم حفظ نسخة احتياطية: %s" % dest, "success")
 
     def do_restore(self):
+        """v7.16: مسار استعادة واحد — مشفّر أو عادي، بإثبات قبل أي استبدال.
+
+        الست شروط: بيسأل كلمة السر لو الملف مشفّر، بيقول نوع الملف اللي لقاه،
+        بيسمّي اللي هيتستبدل (اسم الصيدلية، الملف، تاريخ آخر فاتورة)، بياخد
+        نسخة أمان بيقول مسارها في التأكيد، وأي فشل بيسيب الملف الشغّال زي ما
+        هو. مفيش أي استعادة تلقائية.
+        """
         if not self.is_admin:
             messagebox.showerror("صلاحيات", "استعادة نسخة احتياطية صلاحية المدير فقط", parent=self)
             return
-        path = messagebox.get_open_filename(parent=self, title="اختر ملف النسخة الاحتياطية", filetypes=[("SQLite DB", "*.db"), ("كل الملفات", "*.*")])
+        import tempfile
+        import restore_core as rc
+        path = messagebox.get_open_filename(
+            parent=self, title="اختر ملف النسخة الاحتياطية",
+            filetypes=[("نسخة مشفّرة", "*.bak"), ("قاعدة بيانات", "*.db"),
+                       ("كل الملفات", "*.*")])
         if not path:
             return
-        if not DB.verify_backup(path):
-            messagebox.showerror("خطأ", "هذا الملف ليس نسخة احتياطية صالحة — لم يتغير شيء", parent=self)
+        try:
+            kind = rc.backup_kind(path)
+        except rc.RestoreError as e:
+            messagebox.showerror("استعادة نسخة", e.sentence, parent=self)
             return
+        if kind == "unknown":
+            messagebox.showerror("استعادة نسخة", rc.MSG_NOT_DB, parent=self)
+            return
+        kind_txt = "نسخة مشفّرة" if kind == "encrypted" else "قاعدة بيانات عادية (مش مشفّرة)"
+        password = None
+        if kind == "encrypted":
+            from PySide6.QtWidgets import QInputDialog, QLineEdit
+            password, ok = QInputDialog.getText(
+                self, "كلمة سر النسخة",
+                "الملف اللي اخترته %s.\nاكتب كلمة السر بتاعته:" % kind_txt,
+                QLineEdit.Password)
+            if not ok:
+                return
+            if not password:
+                messagebox.showerror("استعادة نسخة", rc.MSG_NO_PASS, parent=self)
+                return
+        # إثبات كامل في مجلد مؤقت — قبل أي لمس للملف الشغّال
+        scratch = tempfile.mkdtemp(prefix="pharmacy-restore-")
+        try:
+            try:
+                rc.restore_into_folder(path, scratch, password)
+            except rc.RestoreError as e:
+                messagebox.showerror("استعادة نسخة", e.sentence, parent=self)
+                return
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        # اللي هيتستبدل — بالاسم
+        ph = self.db.get_setting("pharmacy_name", "صيدلية المؤسسة") or "صيدلية المؤسسة"
+        try:
+            row = self.db.conn.execute(
+                "SELECT date, invoice_no FROM sales ORDER BY id DESC LIMIT 1").fetchone()
+        except Exception:
+            row = None
+        last = ("%s — %s" % (row[0], row[1])) if row and row[0] else "مفيش فواتير مسجّلة"
+        db_path = self.db.path
+        safe_path = rc.safety_dest(db_path, os.path.dirname(os.path.abspath(db_path)))
         if not messagebox.askyesno(
             "استعادة نسخة احتياطية",
-            "سيتم استبدال قاعدة البيانات الحالية بهذه النسخة.\n"
-            "النسخة الحالية ستُحفظ جانباً باسم pharmacy.db.before-restore.\nهل أنت متأكد؟",
+            "هيتم استبدال قاعدة البيانات الشغّالة:\n"
+            "%s\n\n"
+            "الملف: %s\n"
+            "المصدر: %s (%s)\n"
+            "آخر فاتورة في النسخة الحالية: %s\n\n"
+            "قبل الاستبدال هيتم أخذ نسخة أمان من الحالية في:\n%s\n\n"
+            "هل أنت متأكد؟" % (ph, db_path, os.path.basename(path), kind_txt,
+                                last, safe_path),
             parent=self,
         ):
             return
+        old_db = self.db
         try:
             if getattr(self, "mobile_server", None) is not None:
                 try:
@@ -1827,27 +1884,44 @@ class SystemTabsMixin:
                 except Exception:
                     pass
                 self.mobile_server = None
-            self.db.close()
-            db_path = self.db.path
-            keep = os.path.join(BASE, "pharmacy.db.before-restore")
-            for suffix in ("", "-wal", "-shm"):
-                p = db_path + suffix
-                if os.path.exists(p):
-                    try:
-                        os.rename(p, keep + suffix)
-                    except Exception:
-                        pass
-            shutil.copyfile(path, db_path)
+            old_db.close()
+            try:
+                res = rc.replace_live(db_path, path, os.path.dirname(os.path.abspath(db_path)),
+                                      safety_path=safe_path)
+            except rc.RestoreError as e:
+                self.db = DB(path=db_path)
+                self.db.set_actor(self.username, "desktop")
+                messagebox.showerror(
+                    "استعادة نسخة",
+                    "%s\n\nمفيش حاجة اتغيرت — قاعدة البيانات زي ما هي." % e.sentence,
+                    parent=self)
+                return
             self.db = DB(path=db_path)
             self.db.set_actor(self.username, "desktop")
             _rb, _ru = self.db.scope_for_user(self.username)
             self.db.set_scope(_rb, _ru)
-            self.db.audit(self.username, "restore", "restored from %s" % path)
-            self.db.syslog("warning", "desktop", "restore_done", "database replaced from %s" % os.path.basename(path))
-            messagebox.showinfo("تم", "تمت الاستعادة من:\n%s\nأعد تشغيل البرنامج لتحديث كل الشاشات." % path, parent=self)
+            self.db.audit(self.username, "restore",
+                          "restored from %s (kind=%s, safety=%s)"
+                          % (os.path.basename(path), kind, res.get("safety", "")))
+            self.db.syslog("warning", "desktop", "restore_done",
+                           "database replaced from %s" % os.path.basename(path))
+            messagebox.showinfo(
+                "تمت الاستعادة",
+                "تمت الاستعادة من:\n%s\n\n"
+                "نسخة الأمان من قاعدة البيانات القديمة:\n%s\n\n"
+                "أعد تشغيل البرنامج لتحديث كل الشاشات." % (path, res.get("safety", "")),
+                parent=self)
             self.show_banner("✅ تمت استعادة النسخة الاحتياطية — أعد تشغيل البرنامج", "success")
         except Exception as e:
-            messagebox.showerror("خطأ", "فشلت الاستعادة: %s\nراجع ملف error.log" % e, parent=self)
+            try:
+                self.db = DB(path=db_path)
+                self.db.set_actor(self.username, "desktop")
+            except Exception:
+                pass
+            messagebox.showerror(
+                "استعادة نسخة",
+                "%s\n\nلو قاعدة البيانات مش بتفتح، النسخة القديمة محفوظة في:\n%s"
+                % (e, safe_path), parent=self)
 
     def import_drugs(self):
         path = messagebox.get_open_filename(parent=self, filetypes=[("CSV", "*.csv")])
