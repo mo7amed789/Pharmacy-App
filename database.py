@@ -1834,6 +1834,33 @@ class DB:
         total = _round(max(0.0, subtotal - total_disc))
         return _round(discount), _round(discount_pct), _round(extra_discount), pct_amount, total
 
+    def preview_edit_totals(self, sale, items, discount=0.0):
+        """v7.00: نفس حساب الاعتماد بالظبط، قبل ما المدير يوافق.
+
+        شاشة تعديل الفاتورة كانت بتحسب «الإجمالي الجديد» و«الفرق» كـ
+        (المجموع − الخصم) بس، من غير نسبة الخصم ولا الخصم الإضافي
+        المحفوظين على الفاتورة — والاعتماد نفسه بيحتفظ بيهم (v6.41)،
+        فالرقم اللي المدير كان بيوافق عليه مش الرقم اللي بيتحفظ. مثال:
+        فاتورة 1000 بنسبة 10% = 900، لو أضفت صنف بـ50 الشاشة كانت
+        تقول «الفرق 150 يُحصَّل من العميل» واللي بيتحفظ فعلاً 50 —
+        الكاشير يحصّل زيادة 100.
+
+        الدالة دي بتحسب بالمعادلة الوحيدة (_sale_totals) بنفس النسبة
+        والخصم الإضافي، فالعرض والاعتماد يبقوا رقم واحد."""
+        if not sale:
+            raise ValueError("الفاتورة غير موجودة")
+        lines, subtotal = self._validate_sale_lines(items)
+        pct = float(sale.get("discount_pct") or 0) if "discount_pct" in sale else 0.0
+        extra = float(sale.get("extra_discount") or 0) if "extra_discount" in sale else 0.0
+        discount, pct, extra, pct_amount, total = self._sale_totals(
+            subtotal, discount, pct, extra)
+        old_total = _round(float(sale.get("total") or 0))
+        return {"subtotal": _round(subtotal), "discount": discount,
+                "discount_pct": pct, "extra_discount": extra,
+                "pct_amount": pct_amount, "total": total,
+                "old_total": old_total,
+                "difference": _round(total - old_total)}
+
     @staticmethod
     def sale_discount_total(sale):
         """Total discount of a sale row (fixed + percent + extra), for
