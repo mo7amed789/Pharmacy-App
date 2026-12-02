@@ -554,6 +554,18 @@ def discount_label(drug):
     return ""
 
 
+def _audit_hash(prev, user, action, details, created, source, role, entity,
+                entity_id, branch_id, shift_id, before_json, after_json):
+    """v7.18: بصمة صف سجل النشاط — مربوطة بالصف اللي قبله."""
+    raw = "\x1f".join([
+        str(prev or ""), str(user or ""), str(action or ""), str(details or ""),
+        str(created or ""), str(source or ""), str(role or ""), str(entity or ""),
+        str(entity_id or ""), "" if branch_id is None else str(branch_id),
+        "" if shift_id is None else str(shift_id),
+        str(before_json or ""), str(after_json or "")])
+    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+
 class DB:
     # v6.2: per-process record of DB files whose one-time init
     # (schema + migrations + seed) already ran. A second process
@@ -594,6 +606,12 @@ class DB:
             self.conn.execute("PRAGMA mmap_size = 67108864")
         except Exception:
             pass
+        # v7.18: المستخدم المحصور (الكاشير) بيتقرأ من الدالة دي وقت التنفيذ
+        # — قيمته بتوصل لـSQLite كقيمة مش كنص ملزوق في الاستعلام.
+        try:
+            self.conn.create_function("scope_user", 0, self._scope_user_value)
+        except Exception:
+            pass
         self._drugs_ver = 0
         # v6.36: the search index is built on a worker thread (55k drugs ≈2.7s
         # of text normalisation); searches keep using the previous index, or
@@ -618,6 +636,7 @@ class DB:
         self._migrate_v7_1()
         self._migrate_v7_3()
         self._migrate_v7_4()
+        self._migrate_v7_18()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1129,21 +1148,21 @@ class DB:
             return ""
         return " AND %sbranch_id=%d" % (a, self.scope_branch)
 
-    @staticmethod
-    def _q(v):
-        return "'" + str(v).replace("'", "''") + "'"
+    def _scope_user_value(self):
+        """قيمة المستخدم المحصور — بتتنادى من SQLite كدالة، مش كنص."""
+        return self.scope_user
 
     def _ssql(self, a=""):
         """sales scope: branch + (employee) own sales"""
         out = self._bsql(a)
         if self.scope_user:
-            out += " AND %scashier=%s" % (a, self._q(self.scope_user))
+            out += " AND %scashier=scope_user()" % a
         return out
 
     def _esql(self, a=""):
         out = self._bsql(a)
         if self.scope_user:
-            out += " AND %suser=%s" % (a, self._q(self.scope_user))
+            out += " AND %suser=scope_user()" % a
         return out
 
     def _wb(self):
@@ -1568,6 +1587,29 @@ class DB:
                 self.conn.execute(
                     "ALTER TABLE customer_payments ADD COLUMN method TEXT DEFAULT 'cash'")
         self.conn.commit()
+
+    def _migrate_v7_18(self):
+        """v7.18: سلسلة هاش لسجل النشاط (Finding 16).
+
+        المشكلة: صف في audit_log كان ممكن يتعدّل أو يتمسح من غير أثر.
+        الحل: كل صف بياخد prev_hash وrow_hash، وrow_hash = sha256(prev_hash
+        + بيانات الصف). أي تعديل أو حذف بيكسر السلسلة، وverify_audit_chain
+        بيقول أول صف مكسور برقمه.
+
+        إضافي بس: عمودين بقيمة افتراضية ''. الصفوف القديمة بتفضل زي ما هي
+        وبتتعامل كـ«قبل السلسلة»، والسلسلة بتبدأ من أول صف جديد."""
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(audit_log)").fetchall()]
+            if cols and "prev_hash" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE audit_log ADD COLUMN prev_hash TEXT DEFAULT ''")
+            if cols and "row_hash" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE audit_log ADD COLUMN row_hash TEXT DEFAULT ''")
+            self.conn.commit()
+        except Exception:
+            pass
 
     def _migrate_v7_4(self):
         """v7.4: استرداد «المدفوع مقدماً» بيرجع بنفس طريقة القبض.
@@ -2199,14 +2241,66 @@ class DB:
                     shift_id = sh["id"] if sh else None
                 except Exception:
                     shift_id = None
+            _created = _now()
+            _details = redact_text(details, 1500)
+            _prev = ""
+            try:
+                _row = self.conn.execute(
+                    "SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+                _prev = (_row["row_hash"] if _row and _row["row_hash"] else "") or ""
+            except Exception:
+                _prev = ""
+            _hash = _audit_hash(_prev, user, action, _details, _created,
+                                self.source or "", role, entity or "",
+                                "" if entity_id is None else str(entity_id),
+                                branch_id, shift_id, _jdump(before), _jdump(after))
             self.conn.execute(
                 "INSERT INTO audit_log (user, action, details, created_at, source, role, entity, entity_id,"
-                " branch_id, shift_id, before_json, after_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (user, action, redact_text(details, 1500), _now(), self.source or "", role,
+                " branch_id, shift_id, before_json, after_json, prev_hash, row_hash)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (user, action, _details, _created, self.source or "", role,
                  entity or "", "" if entity_id is None else str(entity_id),
-                 branch_id, shift_id, _jdump(before), _jdump(after)))
+                 branch_id, shift_id, _jdump(before), _jdump(after), _prev, _hash))
         except Exception as e:
             self._audit_failed(action, e, strict)
+
+    def verify_audit_chain(self, limit=0):
+        """v7.18: يفحص سلسلة الهاش في سجل النشاط.
+
+        بيرجّع (ok, تفاصيل). ok=False معناها إن صف اتعدّل أو اتمسح —
+        التفاصيل بتقول أول صف مكسور ورقمه. الصفوف القديمة اللي قبل
+        السلسلة (row_hash فاضي) بتتخطى، والسلسلة بتبدأ من أول صف مبصوم.
+        """
+        try:
+            sql = ("SELECT id, user, action, details, created_at, source, role,"
+                   " entity, entity_id, branch_id, shift_id, before_json,"
+                   " after_json, prev_hash, row_hash FROM audit_log ORDER BY id")
+            rows = self.conn.execute(sql).fetchall()
+        except Exception as e:
+            return False, "مقدرناش نقرا سجل النشاط: %s" % e
+        prev = ""
+        started = False
+        checked = 0
+        for r in rows:
+            rh = r["row_hash"] or ""
+            if not rh:
+                continue            # صف قبل السلسلة
+            if not started:
+                prev = r["prev_hash"] or ""
+                started = True
+            elif (r["prev_hash"] or "") != prev:
+                return False, "السلسلة مكسورة عند الصف %s (حذف أو ترتيب متغيّر)" % r["id"]
+            want = _audit_hash(prev, r["user"], r["action"], r["details"],
+                               r["created_at"], r["source"], r["role"],
+                               r["entity"], r["entity_id"], r["branch_id"],
+                               r["shift_id"], r["before_json"], r["after_json"])
+            if want != rh:
+                return False, "الصف %s اتعدّل بعد ما اتكتب" % r["id"]
+            prev = rh
+            checked += 1
+            if limit and checked >= limit:
+                break
+        return True, "تمام (%d صف متفحص)" % checked
 
     def _audit_failed(self, action, e, strict):
         """The activity row could not be written. Strict (every business write):
