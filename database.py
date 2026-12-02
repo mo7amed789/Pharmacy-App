@@ -4813,6 +4813,35 @@ class DB:
         total_sell = _round(sum(r["sell_value"] or 0 for r in out))
         return out, total_cost, total_sell
 
+    def health_check(self, full=False):
+        """v7.13: فحص سلامة ملف قاعدة البيانات.
+
+        المشكلة اللي الدالة دي بتحلها: ملف فيه صفحة تالفة بيفتح عادي جداً،
+        والبرنامج بيشتغل عليه — وبيقع بعدين في نص شغل لما استعلام يلمس
+        الصفحة التالفة، برسالة عامة ملهاش علاقة بالسبب. الفحص هنا بيقول
+        للمستخدم من الأول: الملف فيه مشكلة، وآخر نسخة احتياطية إمتى.
+
+        quick_check على ١٠٠ ألف صنف (١٠٧ ميجا) ≈ ٨٦ مللي، وintegrity_check
+        الكامل ≈ ٤٩٠ مللي. بيرجع (سليم؟, التفاصيل).
+        """
+        pragma = "integrity_check" if full else "quick_check"
+        try:
+            rows = self.conn.execute("PRAGMA %s" % pragma).fetchall()
+        except Exception as exc:
+            return False, "%s: %s" % (type(exc).__name__, str(exc)[:200])
+        texts = []
+        for r in rows:
+            try:
+                texts.append(str(r[0]))
+            except Exception:
+                pass
+        if not texts:
+            return False, "الفحص مرجّعش نتيجة"
+        if texts == ["ok"]:
+            return True, "ok"
+        detail = "; ".join(t for t in texts if t and t != "ok")[:400]
+        return False, detail or "الملف مش سليم"
+
     def inventory_totals(self):
         """v7.12: إجمالي قيمة المخزون بالأرقام بس — من غير صف لكل صنف.
 
