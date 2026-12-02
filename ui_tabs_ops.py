@@ -802,6 +802,10 @@ class OpsTabsMixin:
                 })
         orig_snapshot = [dict(it) for it in cart]
         orig_disc = float(sale.get("discount") or 0)
+        # v7.00: الفاتورة ممكن يكون عليها نسبة خصم و/أو خصم إضافي —
+        # الاعتماد بيحتفظ بيهم، فلازم شاشة التعديل تحسبهم في الإجمالي.
+        orig_pct = float(sale.get("discount_pct") or 0)
+        orig_extra = float(sale.get("extra_discount") or 0)
         orig_paid = float(sale.get("paid") or sale["total"])
         orig_pay = sale.get("payment_method") or "cash"
         orig_cust_name = None
@@ -919,17 +923,31 @@ class OpsTabsMixin:
             sub = sum(unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"]) - float(it.get("discount") or 0) for it in active)
             held_sum = sum(unit_price(it["drug"], it["pack_level"]) * float(it["qty_display"]) - float(it.get("discount") or 0) for it in held_lines)
             disc = safe_float(e_disc.text())
-            total = max(0.0, sub - disc)
+            # v7.00: الإجمالي الجديد بالمعادلة الوحيدة اللي الاعتماد بيستخدمها،
+            # بنفس نسبة الخصم والخصم الإضافي المحفوظين على الفاتورة.
+            try:
+                _prev = self.db.preview_edit_totals(sale, active, disc)
+                total = _prev["total"]
+                _prev_note = ""
+                if orig_pct or orig_extra:
+                    _prev_note = (
+                        " — على الفاتورة نسبة خصم %s%% = %s وخصم إضافي %s (محسوبين فوق)"
+                        % (("%g" % _prev["discount_pct"]), money(_prev["pct_amount"]),
+                           money(_prev["extra_discount"])))
+            except ValueError as _pe:
+                total = max(0.0, sub - disc)
+                _prev_note = " — ⚠️ " + str(_pe)
             paid = safe_float(e_paid.text(), total)
             diff = total - old_total
             lbl_totals.setText(
                 "الإجمالي المحفوظ: %s — الإجمالي الجديد بعد الاعتماد: %s (المجموع: %s — الخصم: %s)\n"
-                "الفرق عن القديم: %s (%s) — الباقي: %s%s"
+                "الفرق عن القديم: %s (%s) — الباقي: %s%s%s"
                 % (
                     money(old_total), money(total), money(sub), money(disc), money(diff),
                     "يُحصَّل من العميل" if diff > 0 else ("يُرد للعميل" if diff < 0 else "لا فرق"),
                     money(max(0.0, paid - total)) if paid >= total else "—",
                     (" — مبلغ الأصناف المحذوفة مؤقتاً (غير محسوب حتى الاعتماد): %s" % money(held_sum)) if held_lines else "",
+                    _prev_note,
                 )
             )
 
@@ -1085,8 +1103,14 @@ class OpsTabsMixin:
                 messagebox.showinfo("لا تغييرات", "لا توجد تغييرات لاعتمادها — الفاتورة كما هي.", parent=win)
                 return
             _sub = sum(_amt(it) for it in active)
-            _new_total = max(0.0, _sub - disc)
-            _diff = _new_total - old_total
+            # v7.00: الرقم اللي المدير بيوافق عليه = الرقم اللي بيتحفظ.
+            try:
+                _prev = self.db.preview_edit_totals(sale, active, disc)
+            except ValueError as e:
+                messagebox.showerror("خطأ", str(e), parent=win)
+                return
+            _new_total = _prev["total"]
+            _diff = _prev["difference"]
             confirm_txt = (
                 "اعتماد التعديلات على فاتورة %s؟\n\n%s\n\n"
                 "الإجمالي القديم: %s\nالإجمالي الجديد: %s\nالفرق: %s (%s)\n\n"
@@ -1100,7 +1124,10 @@ class OpsTabsMixin:
                 return
             try:
                 res = self.db.edit_sale(
-                    sale_id, self.username, active, discount=disc, payment_method=pay_val, customer_id=cust_id, paid=paid_v
+                    sale_id, self.username, active, discount=disc, payment_method=pay_val,
+                    customer_id=cust_id, paid=paid_v,
+                    discount_pct=_prev["discount_pct"],
+                    extra_discount=_prev["extra_discount"],
                 )
             except ValueError as e:
                 messagebox.showerror("خطأ", str(e), parent=win)
