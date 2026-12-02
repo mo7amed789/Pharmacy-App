@@ -182,10 +182,14 @@ class PosPolishV707(unittest.TestCase):
         self.assertGreaterEqual(split.minimumHeight(), min(need, 480),
                                 "الـsplitter الرأسي لسه بيسمح بالتراكب")
 
-    def test_version_string_bumped(self):
+    def test_version_string_is_at_least_this_batch(self):
+        """v7.09 fix: النسخة بتتغيّر كل دفعة، فالاختبار بيتأكد إنها 7.07 أو
+        أحدث بدل ما يتعلّق برقم واحد ويكسر كل الدفعات اللي بعده."""
         src = open(os.path.join(APP, "main.py"), encoding="utf-8").read()
-        self.assertTrue(re.search(r"صيدلية المؤسسة v7\.07", src),
-                        "رقم الإصدار مش متغيّر لـv7.07")
+        m = re.search(r"صيدلية المؤسسة v(\d+)\.(\d+)", src)
+        self.assertIsNotNone(m, "رقم الإصدار مش مكتوب في عنوان النافذة")
+        self.assertGreaterEqual((int(m.group(1)), int(m.group(2))), (7, 7),
+                                "رقم الإصدار رجع لتحت v7.07")
 
 
 if __name__ == "__main__":
