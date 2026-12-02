@@ -179,6 +179,66 @@ def status_text(db):
 BACKUP_STALE_HOURS = 48
 
 
+def backup_failure_reason(exc):
+    """v7.08: سبب فشل النسخة في جملة قصيرة يفهمها صاحب الصيدلية.
+
+    القصد إن أي فشل يقول السبب اللي هو يقدر يعمله: مجلد غلط، مفيش صلاحية،
+    القرص اتملى، أو كلمة سر النسخة المشفّرة مش موجودة — مش اسم استثناء
+    إنجليزي في سطر حد ما بيشوفه.
+    """
+    import errno
+    if isinstance(exc, PermissionError):
+        return "مفيش صلاحية كتابة على مجلد النسخ"
+    if isinstance(exc, NotADirectoryError):
+        return "مسار النسخ غلط (مش مجلد)"
+    if isinstance(exc, FileNotFoundError):
+        return "مجلد النسخ مش موجود"
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC:
+            return "القرص اتملى"
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return "مفيش صلاحية كتابة على مجلد النسخ"
+        if exc.errno == errno.ENOENT:
+            return "مجلد النسخ مش موجود"
+    text = str(exc) or ""
+    low = text.lower()
+    if "كلمة سر" in text or "كلمة السر" in text or "passphrase" in low:
+        return "مفيش كلمة سر محفوظة للنسخة المشفّرة"
+    if "no space" in low or "disk full" in low or "تملى" in text:
+        return "القرص اتملى"
+    if "permission" in low or "denied" in low or "صلاحية" in text:
+        return "مفيش صلاحية كتابة على مجلد النسخ"
+    if "not found" in low or "no such file" in low or "مش موجود" in text:
+        return "مجلد النسخ مش موجود"
+    return "خطأ غير متوقع (%s)" % type(exc).__name__
+
+
+def record_backup_failure(db, exc, where="startup"):
+    """v7.08: فشل النسخة بيتسجل في التلاتة: الإعداد اللي تحذير التشغيل
+    بيقراه، وسجل النظام، وسجل الأحداث.
+
+    السبب في ده: نسخة التشغيل (main._startup_backup_async) كانت بتفشل
+    بـ except: pass — يعني ممكن أسابيع بلا نسخة ولا أي أثر في أي مكان.
+    بيرجع السبب المختصر عشان اللي بينادي عليه يكتبه في startup.log كمان.
+    """
+    reason = backup_failure_reason(exc)
+    detail = ("%s: %s" % (type(exc).__name__, str(exc) or ""))[:300]
+    line = (reason if not detail.strip(" :") else "%s — %s" % (reason, detail))[:300]
+    try:
+        db.set_setting(K_BACKUP_ERROR, line)
+    except Exception:
+        pass
+    try:
+        db.syslog("error", "backup", "%s_backup_failed" % where, reason, detail)
+    except Exception:
+        pass
+    try:
+        db.audit("", "%s_backup_failed" % where, line)
+    except Exception:
+        pass
+    return reason
+
+
 def backup_warning(db):
     """جملة تحذير لو النسخة اليومية مش بتشتغل، أو ''. مفيش حجب هنا.
 

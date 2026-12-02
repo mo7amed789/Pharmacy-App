@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.07 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.08 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1211,8 +1211,17 @@ def main():
                         bdb.backup()
                     finally:
                         bdb.close()
-            except Exception:
-                pass
+            except Exception as _bk_e:
+                # v7.08: قبل كده كان `except: pass` — نسخة تفشل كل يوم
+                # ومافيش أي أثر في أي مكان. دلوقتي السبب بيتسجل في إعداد
+                # البرنامج (اللي تحذير التشغيل بيقراه) وفي سجل النظام
+                # وفي startup.log.
+                try:
+                    import automation as _auto_bk
+                    _bk_reason = _auto_bk.record_backup_failure(db, _bk_e, where="startup")
+                except Exception:
+                    _bk_reason = type(_bk_e).__name__
+                _startup_log("startup backup FAILED: %s" % _bk_reason)
 
         threading.Thread(target=_startup_backup_async, daemon=True).start()
         try:
