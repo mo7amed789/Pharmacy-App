@@ -464,3 +464,32 @@ def human_size(n):
     if n >= 1024:
         return "%.0f كيلو" % (n / 1024.0)
     return "%d بايت" % n
+
+STALE_HOURS = 48
+
+
+def warning(db, base):
+    """جملة تحذير لو النسخة المشفّرة اليومية مش بتشتغل، أو ''.
+
+    v6.98: كل الأخطاء كانت بتتسجل في الإعدادات بس. لو المجلد اتشال
+    (فلاشة اتفصلت) أو كلمة السر ضاعت، النسخ بيقف وأسبوع بيمر من غير
+    ما حد يعرف. التحذير ده بيظهر في شريط الحالة عند التشغيل للمدير.
+    """
+    if db.get_setting(K_ENABLED, "1") == "0":
+        return ""
+    folder = (db.get_setting(K_FOLDER, "") or "").strip()
+    if not folder:
+        return ""
+    if not have_passphrase(base):
+        return ("النسخة المشفّرة اليومية مش هتشتغل: مفيش كلمة سر محفوظة. "
+                "سجّلها من الإعدادات ← النسخة الاحتياطية.")
+    err = db.get_setting(K_ERROR, "")
+    if err:
+        return ("النسخة المشفّرة اليومية فشلت آخر مرة: %s" % str(err)[:120])
+    last = db.get_setting(K_LAST, "")
+    if not last:
+        return ("النسخة المشفّرة اليومية لسه ما اشتغلتش ولا مرة — اتأكد من "
+                "المجلد ومن كلمة السر.")
+    if _hours_since(last) >= STALE_HOURS:
+        return ("آخر نسخة مشفّرة ناجحة كانت %s — النسخ ممكن يكون واقف." % last)
+    return ""
