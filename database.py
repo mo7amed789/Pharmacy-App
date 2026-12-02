@@ -3108,6 +3108,11 @@ class DB:
                 continue
             spec_item = {"drug": drug, "pack_level": unit,
                          "qty_display": qty}
+            # v6.99: سعر السطر لو جاي مع الطلب (تسليم طلبية دليفري بس —
+            # العميل وافق على السعر ده والسواق حصّل عليه). الكاشير والموبايل
+            # مش بيبعتوا المفتاح ده، فسعرهم يفضل من الكتالوج زي ما هو.
+            if spec.get("unit_price") is not None:
+                spec_item["unit_price"] = spec.get("unit_price")
             if "discount" in spec and spec.get("discount") is not None:
                 spec_item["discount"] = spec.get("discount")
             items.append(spec_item)
