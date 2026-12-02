@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.05 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.06 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -676,10 +676,24 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
                 pass
 
     def _prebuild_next(self):
-        """Build one not-yet-built page, then yield to the event loop again."""
+        """Build one not-yet-built page, then yield to the event loop again.
+
+        v7.06: مش بنبني صفحة وقت ما فيه نافذة (popup) مفتوحة. النافذة
+        المودال بتخلي حلقة الأحداث تفضل شغالة، فالبناية كانت بتكمل تحتها
+        والصفحة اللي قدام الكاشير تبقى واقفة وهو شايف النافذة — ده اللي
+        كان بيخلي البرنامج «يقف» مع أي نافذة. دلوقتي البناية بتستنى لما
+        النافذة تتقفل وبعدها تكمّل.
+        """
         queue = getattr(self, "_prebuild_queue", None)
         if not queue:
             return
+        try:
+            from PySide6.QtWidgets import QApplication
+            if QApplication.activeModalWidget() is not None:
+                QTimer.singleShot(200, self._prebuild_next)
+                return
+        except Exception:
+            pass
         idx = queue.pop(0)
         try:
             self._ensure_tab(idx)
@@ -806,6 +820,14 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         is what pushed the app into "not responding". Now the poll keeps its
         cheap status update, and only the visible page is refreshed.
         """
+        # v7.06: ولا تحديث كل 3 ثوانٍ وقت ما نافذة مفتوحة. إعادة بناء
+        # الجداول تحت النافذة هي اللي كانت بتخلي الشاشة تتلخبط وتبان واقفة.
+        try:
+            from PySide6.QtWidgets import QApplication
+            if QApplication.activeModalWidget() is not None:
+                return
+        except Exception:
+            pass
         try:
             row = self.db.conn.execute("SELECT MAX(id) AS m FROM sales").fetchone()
             last_id = row["m"] if row and row["m"] is not None else 0
