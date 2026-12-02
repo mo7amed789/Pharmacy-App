@@ -1556,9 +1556,10 @@ class CoreTabsMixin:
             ok, msg = report_tools.print_html(win, "ملصقات الرفوف", doc_html, resources=res)
             if ok:
                 _log(items, gen)
-                self.show_banner("🏷️ طُبعت %d ملصق (%d صنف)%s" % (
+                self.show_banner("🏷️ %d ملصق (%d صنف)%s — %s" % (
                     len(items), len(rows),
-                    (" — %d باركود داخلي اتولد" % gen) if gen else ""), "success")
+                    (" — %d باركود داخلي اتولد" % gen) if gen else "",
+                    msg), "success")
             else:
                 messagebox.showinfo("الطباعة", msg, parent=win)
 
@@ -1571,8 +1572,10 @@ class CoreTabsMixin:
                 items, pharmacy=pharmacy, show_price=chk_price.isChecked())
             ok, msg, path = self._print_lines(lines, "shelf_labels_80mm.txt")
             _log(items, gen)
-            messagebox.showinfo("الطباعة",
-                                msg if ok else "حُفظ في:\n%s\n%s" % (path, msg), parent=win)
+            if ok:
+                self.show_banner("🧻 ملصقات الرفوف: %s" % msg, "success")
+            else:
+                messagebox.showinfo("لم تُطبع بعد", "حُفظ في:\n%s\n%s" % (path, msg), parent=win)
 
         def do_preview():
             rows = _need_selection()
@@ -1800,7 +1803,7 @@ class CoreTabsMixin:
                 if not ok:
                     break
             if ok:
-                self.show_banner("🏷️ طُبع ملصق %s ×%d — %s" % (drug["trade_en"], copies, msg), "success")
+                self.show_banner("🏷️ ملصق %s ×%d — %s" % (drug["trade_en"], copies, msg), "success")
                 if png_path:
                     self.show_banner("صورة الباركود (PNG): %s" % png_path, "info")
                 win.accept()

@@ -1013,7 +1013,7 @@ class SystemTabsMixin:
                     )
                 ok, msg = receipt_printer.send_raw_windows(ps["name"], escpos_data)
                 if ok:
-                    return True, "طُبعت مباشرة على طابعة ESC/POS (%s)" % ps["name"], path
+                    return True, "اتبعتت للطباعة مباشرة على طابعة ESC/POS (%s)" % ps["name"], path
                 note = "تعذّرت الطباعة المباشرة (%s) — " % msg
         if os.name == "nt":
             # v7.02: مسار الطباعة عبر ويندوز مش بيقول إذا الورقة طلعت —
@@ -1025,7 +1025,7 @@ class SystemTabsMixin:
     def _pos_receipt_print(self, win, inv, lines, pay):
         ok, msg, path = self._print_lines(lines, "receipt_%s.txt" % inv.replace("-", "_"), is_cash=(pay == "cash"))
         if ok:
-            self.show_banner("🖨️ طُبعت الفاتورة %s — %s" % (inv, msg), "success")
+            self.show_banner("🖨️ الفاتورة %s: %s" % (inv, msg), "success")
             win.accept()
         else:
             messagebox.showinfo("لم تُطبع بعد", "حُفظ في:\n%s\n%s" % (path, msg), parent=win)
@@ -1047,7 +1047,7 @@ class SystemTabsMixin:
             except Exception:
                 pass
             self.mobile_refresh()
-            self.show_banner("🖨️ طُبعت الفاتورة %s — %s" % (sale["invoice_no"], msg), "success")
+            self.show_banner("🖨️ الفاتورة %s: %s" % (sale["invoice_no"], msg), "success")
             dlg.accept()
 
         messagebox.TextViewerDialog(

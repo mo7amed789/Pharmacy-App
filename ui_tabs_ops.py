@@ -1523,12 +1523,20 @@ class OpsTabsMixin:
         def do_a4():
             ok, msg = report_tools.print_a4(self, title, header, rows, totals, subtitle, pharmacy=_ph)
             win.accept()
-            messagebox.showinfo("الطباعة", msg, parent=self)
+            # v7.09: جملة واحدة صادقة — النجاح بانر مش نافذة، والفشل بيقول
+            # إن مفيش حاجة اتطبعت (الرسالة نفسها جاية من report_tools).
+            if ok:
+                self.show_banner("🖨️ %s" % msg, "success")
+            else:
+                messagebox.showinfo("لم تُطبع", msg, parent=self)
 
         def do_brief():
             ok, msg = report_tools.print_a4(self, title, header, [], totals, subtitle, pharmacy=_ph)
             win.accept()
-            messagebox.showinfo("الطباعة", msg, parent=self)
+            if ok:
+                self.show_banner("🖨️ %s" % msg, "success")
+            else:
+                messagebox.showinfo("لم تُطبع", msg, parent=self)
 
         def do_80mm():
             if thermal is not None:
@@ -1539,7 +1547,10 @@ class OpsTabsMixin:
             ok, msg, path = self._print_lines(
                 lines, "report_%s.txt" % re.sub(r"[^0-9A-Za-z]+", "_", title)[:40])
             win.accept()
-            messagebox.showinfo("الطباعة", msg if ok else "حُفظ في:\n%s\n%s" % (path, msg), parent=self)
+            if ok:
+                self.show_banner("🧻 %s" % msg, "success")
+            else:
+                messagebox.showinfo("لم تُطبع بعد", "حُفظ في:\n%s\n%s" % (path, msg), parent=self)
 
         for text, fn in (("🖨️ A4 كامل", do_a4), ("🧾 مختصر (الإجماليات)", do_brief),
                          ("🧻 80 مم (حراري)", do_80mm)):
