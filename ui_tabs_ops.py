@@ -643,6 +643,7 @@ class OpsTabsMixin:
                 dt = ar_datetime(s.get("created_at") or s.get("date") or "")
                 src = "موبايل" if s.get("source") == "mobile" else "كمبيوتر"
                 pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                       "prepaid": "مدفوع مقدماً",
                        "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
                 printed = "مطبوعة" if s.get("printed_at") else "بانتظار الطباعة"
                 rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
@@ -693,6 +694,7 @@ class OpsTabsMixin:
                 s.get("customer_name") or "عميل نقدي", s.get("cashier") or "",
                 "موبايل" if s.get("source") == "mobile" else "كمبيوتر",
                 {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                 "prepaid": "مدفوع مقدماً",
                  "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or ""),
                 money(s.get("paid", s["total"])),
                 "مطبوعة %s" % ar_datetime(s["printed_at"]) if s.get("printed_at") else "بانتظار الطباعة",
@@ -1211,7 +1213,8 @@ class OpsTabsMixin:
         messagebox.showinfo("تم", "تم التصدير إلى:\n%s" % path, parent=self)
 
     # ---------- Excel export + print variants (v6.43) ----------
-    _PAY_AR = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل"}
+    _PAY_AR = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل",
+               "prepaid": "مدفوع مقدماً"}
 
     def _export_xlsx(self, filename, sheets):
         """Write a real .xlsx (not a renamed CSV) through excel_export."""
@@ -1249,6 +1252,7 @@ class OpsTabsMixin:
                    ("نقدي", float(rep.get("cash") or 0)),
                    ("كارت", float(rep.get("card") or 0)),
                    ("محفظة", float(rep.get("wallet") or 0)),
+                   ("مدفوع مقدماً", float(rep.get("prepaid") or 0)),
                    ("آجل", float(rep.get("credit") or 0)),
                    ("الربح", float(rep.get("profit") or 0))]
         self._export_xlsx(excel_export.default_name("daily_sales", day), [
@@ -1551,6 +1555,7 @@ class OpsTabsMixin:
                   ("نقدي", money(rep.get("cash") or 0)),
                   ("كارت", money(rep.get("card") or 0)),
                   ("محفظة", money(rep.get("wallet") or 0)),
+                  ("مدفوع مقدماً", money(rep.get("prepaid") or 0)),
                   ("آجل", money(rep.get("credit") or 0)),
                   ("الربح", money(rep.get("profit") or 0))]
         self._choose_print_variant("تقرير اليوم", header, rows, totals, subtitle=day)
