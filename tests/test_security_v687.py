@@ -144,9 +144,11 @@ class WiringTests(unittest.TestCase):
     def test_the_version_string_is_bumped(self):
         import re
         src = open(os.path.join(SRC, "main.py"), encoding="utf-8").read()
-        m = re.search(r"صيدلية المؤسسة v6\.(\d+)", src)
+        # v7.01: الإصدار بقى 7.x — المقارنة على (major, minor) بدل ما
+        # الاختبار يتعلّق بالرقم 6 ويفشل أول ما نطلع لـ7.
+        m = re.search(r"صيدلية المؤسسة v(\d+)\.(\d+)", src)
         self.assertIsNotNone(m)
-        self.assertGreaterEqual(int(m.group(1)), 87)
+        self.assertGreaterEqual((int(m.group(1)), int(m.group(2))), (6, 87))
 
 
 if __name__ == "__main__":

@@ -176,6 +176,18 @@ def _cash_refund(sale):
     return 0.0
 
 
+def _clean_fee(value):
+    """v7.01: رسوم توصيل صالحة — صفر أو رقم موجب منتهي. البند ده بيتسجل
+    على الفاتورة باسمه (sales.delivery_fee) ومش بيتدغدغ في سعر أي صنف."""
+    try:
+        fee = float(value or 0)
+    except (TypeError, ValueError):
+        raise ValueError("رسوم توصيل غير صالحة")
+    if not math.isfinite(fee) or fee < 0:
+        raise ValueError("رسوم التوصيل لا يمكن أن تكون سالبة")
+    return _round(fee)
+
+
 def _today():
     return date.today().isoformat()
 
@@ -574,6 +586,7 @@ class DB:
         self._migrate_v6_65()
         self._migrate_v6_74()
         self._migrate_v6_82()
+        self._migrate_v7_1()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1448,6 +1461,36 @@ class DB:
                        % len(legacy))
         except Exception:
             pass
+
+    def _migrate_v7_1(self):
+        """v7.01: بندين ماليين كانوا بيتحسبوا في مكان وبيتسجلوا في مكان تاني.
+
+        1) sales.delivery_fee — رسوم التوصيل كانت بتتحصّل من العميل وبتظهر
+           على إيصال الطلبية وعلى شاشة الطلب، بس مش بتوصل للفاتورة ولا
+           للتقارير، فدرج الشيفت يطلع زيادة بقيمة الرسوم.
+        2) shifts.prepaid_total — الطلبية «المدفوعة مقدماً» كانت بتتسجل
+           فاتورة كاش، فدرج الشيفت يطلع ناقص بقيمتها.
+
+        إضافي بس: عمودين بقيمة افتراضية صفر، والبيانات القديمة ما بتتغيّرش
+        (الفواتير القديمة رسومها صفر لأنها فعلاً متسجلتش). إعادة التشغيل
+        مش بتعمل حاجة."""
+        try:
+            scols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(sales)").fetchall()]
+        except Exception:
+            return
+        if "delivery_fee" not in scols:
+            self.conn.execute(
+                "ALTER TABLE sales ADD COLUMN delivery_fee REAL DEFAULT 0")
+        try:
+            hcols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(shifts)").fetchall()]
+        except Exception:
+            hcols = []
+        if hcols and "prepaid_total" not in hcols:
+            self.conn.execute(
+                "ALTER TABLE shifts ADD COLUMN prepaid_total REAL DEFAULT 0")
+        self.conn.commit()
 
     def _migrate_v6_65(self):
         """v6.65: فروق الورديات — مين قفل الدرج، وبأي فرق، وليه.
@@ -3005,7 +3048,8 @@ class DB:
     @_atomic
     def create_sale(self, cashier, items, discount=0.0, payment_method="cash",
                     customer_id=None, paid=None, shift_id=None, source="pc",
-                    client_ref="", discount_pct=0.0, extra_discount=0.0):
+                    client_ref="", discount_pct=0.0, extra_discount=0.0,
+                    delivery_fee=0.0):
         """items: list of dicts {drug, pack_level, qty_display}.
         Returns (sale_id, invoice_no, total, change). Raises ValueError
         on insufficient stock / invalid amounts. All writes are in one
@@ -3018,7 +3062,9 @@ class DB:
         cannot be overpaid; a credit sale with no payment records
         paid=0 (it used to record paid=total while still adding the
         full debt)."""
-        if payment_method not in ("cash", "card", "credit", "wallet"):
+        # v7.01: "prepaid" طريقة دفع حقيقية — فلوس اتقبضت قبل التسليم،
+        # مش بتلمس درج الشيفت، وبتظهر في التقارير لوحدها.
+        if payment_method not in ("cash", "card", "credit", "wallet", "prepaid"):
             raise ValueError("طريقة دفع غير صالحة")
         if client_ref:
             row = self.conn.execute(
@@ -3040,6 +3086,11 @@ class DB:
         lines, subtotal = self._validate_sale_lines(items)
         discount, discount_pct, extra_discount, _pct_amount, total = self._sale_totals(
             subtotal, discount, discount_pct, extra_discount)
+        # v7.01: رسوم التوصيل بند مسجّل باسمه، بعد الخصومات، وسطر لوحده —
+        # إجمالي العميل هو هو اللي اتقاله في الطلبية بالقرش.
+        delivery_fee = _clean_fee(delivery_fee)
+        if delivery_fee:
+            total = _round(total + delivery_fee)
         if paid is None:
             paid = 0.0 if payment_method == "credit" else total
         try:
@@ -3048,9 +3099,9 @@ class DB:
             raise ValueError("مبلغ مدفوع غير صالح")
         if paid < 0:
             raise ValueError("المبلغ المدفوع لا يمكن أن يكون سالباً")
-        if payment_method in ("card", "credit", "wallet") and paid > total:
+        if payment_method in ("card", "credit", "wallet", "prepaid") and paid > total:
             raise ValueError("المبلغ المدفوع أكبر من الإجمالي")
-        if payment_method in ("cash", "card", "wallet") and paid < total:
+        if payment_method in ("cash", "card", "wallet", "prepaid") and paid < total:
             raise ValueError("المبلغ المدفوع أقل من الإجمالي")
         if payment_method == "credit":
             self._check_credit(customer_id, total - paid)
@@ -3066,13 +3117,14 @@ class DB:
                 c.execute(
                     """INSERT INTO sales (invoice_no, date, cashier, customer_id, subtotal,
                     discount, total, paid, change_amount, payment_method, status, shift_id, created_at,
-                    source, printed_at, client_ref, branch_id, discount_pct, extra_discount)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    source, printed_at, client_ref, branch_id, discount_pct, extra_discount,
+                    delivery_fee)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (invoice_no, _today(), cashier, customer_id, _round(subtotal),
                      _round(discount), total, _round(paid), change,
                      payment_method, "completed", shift_id, _now(),
                      source or "pc", "", client_ref or "", sale_branch,
-                     _round(discount_pct), _round(extra_discount)))
+                     _round(discount_pct), _round(extra_discount), delivery_fee))
                 sale_id = c.lastrowid
                 break
             except sqlite3.IntegrityError:
@@ -3089,6 +3141,7 @@ class DB:
                                "discount_pct": _round(discount_pct),
                                "extra_discount": _round(extra_discount),
                                "paid": _round(paid), "payment": payment_method,
+                               "delivery_fee": delivery_fee,
                                "customer_id": customer_id, "lines": len(lines), "via": source or "pc"},
                         branch_id=sale_branch, shift_id=shift_id)
         self.conn.commit()
@@ -3101,7 +3154,8 @@ class DB:
     def create_sale_from_items(self, cashier, items_spec, discount=0.0,
                                payment_method="cash", customer_id=None,
                                paid=None, shift_id=None, source="mobile",
-                               client_ref="", discount_pct=0.0, extra_discount=0.0):
+                               client_ref="", discount_pct=0.0, extra_discount=0.0,
+                               delivery_fee=0.0):
         """Shared by PC POS and the mobile server: items_spec is a list
         of {drug_id, unit, qty} (unit = box/strip/pill). Drugs are
         resolved here, then the SAME create_sale() runs — same FEFO
@@ -3150,7 +3204,8 @@ class DB:
                                 customer_id=customer_id, paid=paid,
                                 shift_id=shift_id, source=source,
                                 client_ref=client_ref, discount_pct=discount_pct,
-                                extra_discount=extra_discount)
+                                extra_discount=extra_discount,
+                                delivery_fee=delivery_fee)
 
     def pending_phone_invoices(self):
         """Phone invoices saved from the phone, not printed yet."""
@@ -3405,7 +3460,7 @@ class DB:
         if sale["status"] != "completed":
             raise ValueError("لا يمكن تعديل هذه الفاتورة — حالتها: %s (المُرجعة لا تُعدَّل)" % sale["status"])
         method = payment_method or sale["payment_method"]
-        if method not in ("cash", "card", "credit", "wallet"):
+        if method not in ("cash", "card", "credit", "wallet", "prepaid"):
             raise ValueError("طريقة دفع غير صالحة")
         if customer_id is None and method == "credit":
             customer_id = sale["customer_id"]
@@ -3420,6 +3475,11 @@ class DB:
         _extra = sale["extra_discount"] if extra_discount is None else extra_discount
         discount, discount_pct, extra_discount, _pct_amount, total = self._sale_totals(
             subtotal, discount, _pct, _extra)
+        # v7.01: رسوم التوصيل المحفوظة على الفاتورة بتفضل زي ما هي —
+        # التعديل مش بيلغي بند اتقبض فعلاً.
+        _fee = _clean_fee(sale["delivery_fee"]) if "delivery_fee" in sale.keys() else 0.0
+        if _fee:
+            total = _round(total + _fee)
         if paid is None:
             paid = 0.0 if method == "credit" else total
         try:
@@ -3428,9 +3488,9 @@ class DB:
             raise ValueError("مبلغ مدفوع غير صالح")
         if paid < 0:
             raise ValueError("المبلغ المدفوع لا يمكن أن يكون سالباً")
-        if method in ("card", "credit", "wallet") and paid > total:
+        if method in ("card", "credit", "wallet", "prepaid") and paid > total:
             raise ValueError("المبلغ المدفوع أكبر من الإجمالي")
-        if method in ("cash", "card", "wallet") and paid < total:
+        if method in ("cash", "card", "wallet", "prepaid") and paid < total:
             raise ValueError("المبلغ المدفوع أقل من الإجمالي")
         if method == "credit":
             self._check_credit(customer_id, total - paid,
@@ -3469,10 +3529,10 @@ class DB:
             """UPDATE sales SET subtotal=?, discount=?, discount_pct=?,
             extra_discount=?, total=?, paid=?,
             change_amount=?, payment_method=?, customer_id=?,
-            edited_at=?, edited_by=?, printed_at='' WHERE id=?""",
+            edited_at=?, edited_by=?, printed_at='', delivery_fee=? WHERE id=?""",
             (_round(subtotal), _round(discount), _round(discount_pct),
              _round(extra_discount), total, _round(paid), change,
-             method, customer_id, _now(), user or "", sale_id))
+             method, customer_id, _now(), user or "", _fee, sale_id))
         # v5.8: name the lines that were fully deleted / had their
         # quantity reduced, so the audit trail says exactly what the
         # approval removed (a pending deletion that was cancelled or
@@ -4135,6 +4195,7 @@ class DB:
         cash_collected = 0.0
         card_total = 0.0
         wallet_total = 0.0
+        prepaid_total = 0.0
         credit_unpaid = 0.0
         for s_ in sales:
             m = s_["payment_method"]
@@ -4143,10 +4204,14 @@ class DB:
                 and int(s_["ret_shift"]) != int(shift_id))
             if m == "cash":
                 cash_collected += float(s_["paid"] or 0) - float(s_["change_amount"] or 0)
-            elif m in ("card", "wallet"):
+            elif m in ("card", "wallet", "prepaid"):
+                # v7.01: prepaid زي الكارت — الفلوس اتقبضت قبل التسليم،
+                # فمش بتلمس الدرج، وبتظهر في التقارير كبند لوحده.
                 if s_["status"] == "completed" or returned_elsewhere:
                     if m == "card":
                         card_total += float(s_["total"] or 0)
+                    elif m == "prepaid":
+                        prepaid_total += float(s_["total"] or 0)
                     else:
                         wallet_total += float(s_["total"] or 0)
             elif m == "credit":
@@ -4180,6 +4245,7 @@ class DB:
                 "cash_collected": _round(cash_collected),
                 "card_total": _round(card_total),
                 "wallet_total": _round(wallet_total),
+                "prepaid_total": _round(prepaid_total),
                 "credit_unpaid": _round(credit_unpaid),
                 "expenses": _round(float(expenses or 0)),
                 "expected_cash": expected,
@@ -4247,10 +4313,11 @@ class DB:
         closer = (actor or self.actor or "")
         cur = self.conn.execute(
             """UPDATE shifts SET closed_at=?, cash_total=?, card_total=?,
-            wallet_total=?, credit_total=?, expected_cash=?, counted_cash=?, difference=?,
+            wallet_total=?, prepaid_total=?, credit_total=?, expected_cash=?,
+            counted_cash=?, difference=?,
             closed_by=?, difference_note=?, status='closed' WHERE id=? AND status='open'""",
             (_now(), counted_cash, summ["card_total"], summ.get("wallet_total", 0.0),
-             summ["credit_unpaid"],
+             summ.get("prepaid_total", 0.0), summ["credit_unpaid"],
              summ["expected_cash"], counted_cash,
              _round(counted_cash - summ["expected_cash"]), closer, reason, shift_id))
         if cur.rowcount == 0:
@@ -4328,7 +4395,9 @@ class DB:
             COALESCE(SUM(CASE WHEN payment_method='cash' THEN total ELSE 0 END),0) cash,
             COALESCE(SUM(CASE WHEN payment_method='card' THEN total ELSE 0 END),0) card,
             COALESCE(SUM(CASE WHEN payment_method='credit' THEN total ELSE 0 END),0) credit,
-            COALESCE(SUM(CASE WHEN payment_method='wallet' THEN total ELSE 0 END),0) wallet
+            COALESCE(SUM(CASE WHEN payment_method='wallet' THEN total ELSE 0 END),0) wallet,
+            COALESCE(SUM(CASE WHEN payment_method='prepaid' THEN total ELSE 0 END),0) prepaid,
+            COALESCE(SUM(COALESCE(delivery_fee,0)),0) fees
             FROM sales WHERE date=? AND status='completed'""" + self._ssql(), (day,)).fetchone()
         # v5.7: profit used to ignore discounts — a 10 EGP discount
         # overstated profit by exactly 10 EGP.
@@ -4353,6 +4422,8 @@ class DB:
         return {"date": day, "count": sales["n"], "total": _round(sales["total"]),
                 "cash": _round(sales["cash"]), "card": _round(sales["card"]),
                 "credit": _round(sales["credit"]), "wallet": _round(sales["wallet"]),
+                "prepaid": _round(sales["prepaid"]),
+                "delivery_fees": _round(sales["fees"]),
                 "profit": profit_p,
                 "expenses": _round(exp["e"]),
                 "net_profit": _round(profit_p - exp["e"]),

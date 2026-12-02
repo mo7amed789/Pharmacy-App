@@ -934,8 +934,13 @@ class SystemTabsMixin:
             if _extra:
                 lines.append("خصم إضافي: %s" % money(_extra))
             lines.append("إجمالي الخصم: %s" % money(_total_disc))
+        # v7.01: رسوم التوصيل سطر باسمه على الفاتورة (لو الفاتورة عليها رسوم).
+        _fee = float(sale.get("delivery_fee") or 0) if "delivery_fee" in sale.keys() else 0.0
+        if _fee:
+            lines.append("رسوم التوصيل: %s" % money(_fee))
         _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
-                   "credit": "آجل"}.get(sale.get("payment_method"), sale.get("payment_method") or "")
+                   "credit": "آجل", "prepaid": "مدفوع مقدماً"}.get(
+                       sale.get("payment_method"), sale.get("payment_method") or "")
         lines += ["الإجمالي: %s" % money(sale["total"]),
                   "الدفع: %s — المدفوع: %s   الباقي: %s" % (
                       _pay_ar, money(sale["paid"]), money(sale["change_amount"])),

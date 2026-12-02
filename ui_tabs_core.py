@@ -236,8 +236,9 @@ class CoreTabsMixin:
                 "inv_value": money(ts),
             }
             subs = {
-                "sales": "كارت: %s  •  محفظة: %s  •  آجل: %s" % (
-                    money(r["card"]), money(r.get("wallet", 0)), money(r["credit"])),
+                "sales": "كارت: %s  •  محفظة: %s  •  مدفوع مقدماً: %s  •  آجل: %s" % (
+                    money(r["card"]), money(r.get("wallet", 0)),
+                    money(r.get("prepaid", 0)), money(r["credit"])),
                 "profit": "إجمالي الربح قبل المصروفات: %s  •  مصروفات اليوم: %s" % (money(r["profit"]), money(r["expenses"])),
                 "cash": "رصيد أول المدة يظهر في الخزنة",
                 "invoices": "فواتير مسجلة اليوم",
@@ -1111,7 +1112,8 @@ class CoreTabsMixin:
                 lines.append("خصم الفاتورة (مبلغ): %s" % money(_d))
             if _x:
                 lines.append("خصم إضافي: %s" % money(_x))
-        _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل"}.get(pay, pay)
+        _pay_ar = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة", "credit": "آجل",
+                   "prepaid": "مدفوع مقدماً"}.get(pay, pay)
         lines += ["الإجمالي: %s" % money(total), "طريقة الدفع: %s" % _pay_ar,
                   "الباقي: %s" % money(change), "شكراً لزيارتك"]
         dlg = messagebox.TextViewerDialog(

@@ -134,7 +134,7 @@ class SourceContractV649(unittest.TestCase):
                     "qfluentwidgets RadioButton بيقص أول حرف في RTL — استخدم QRadioButton")
 
     def test_version_string_present(self):
-        self.assertIn("صيدلية المؤسسة v6.", self.src("main.py"))
+        self.assertRegex(self.src("main.py"), r"صيدلية المؤسسة v\d+\.")
 
 
 if __name__ == "__main__":
