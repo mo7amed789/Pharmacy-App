@@ -22,6 +22,7 @@ from qfluentwidgets import (
 import delivery
 import ui_theme
 from app_helpers import ar_date, money, safe_float  # noqa: F401
+import ui_failures
 
 
 class DeliveryTabsMixin:
@@ -190,14 +191,10 @@ class DeliveryTabsMixin:
             self.lbl_dlv_hint.setText("تعذر الحفظ: %s" % e)
 
     # ------------------------------------------------------------ الطلبات
-    def dlv_refresh(self):
+    def _dlv_refresh_body(self):
         if not hasattr(self, "tree_dlv"):
             return
-        try:
-            # v6.75: أي حجز قعد أكتر من المدة المحددة بيتفك لوحده (وبيتسجل في اللوج)
-            delivery.auto_release_stale(self.db)
-        except Exception:
-            pass
+        delivery.auto_release_stale(self.db)
         st = self.cb_dlv_status.currentData() if hasattr(self, "cb_dlv_status") else ""
         rows = delivery.list_orders(self.db, status=st or None)
         drv_names = {d["id"]: delivery.display_name(d)
@@ -219,6 +216,15 @@ class DeliveryTabsMixin:
         if hasattr(self, "lbl_dlv_count"):
             self.lbl_dlv_count.setText("%d طلبية" % len(out))
         self.dlv_refresh_drivers()
+
+    def dlv_refresh(self, *args, **kwargs):
+        """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره
+        بيتسجل في error.log وبيظهر بكود على الشاشة، والشاشة بتفضل شغالة بآخر
+        قيم صح. قبل كده كان `except Exception: pass` بيغطي نص الجسم بس."""
+        try:
+            return self._dlv_refresh_body(*args, **kwargs)
+        except Exception as exc:
+            return ui_failures.screen_failed(self, exc, "ui_delivery.dlv_refresh", caption="lbl_dlv_count")
 
     def dlv_refresh_drivers(self):
         if not hasattr(self, "tree_drv"):

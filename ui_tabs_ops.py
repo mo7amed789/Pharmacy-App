@@ -62,6 +62,7 @@ import excel_export
 import report_tools
 import ui_dialogs as messagebox
 import ui_theme
+import ui_failures
 
 try:
     import ai_forecast
@@ -170,7 +171,7 @@ class OpsTabsMixin:
 
         self.reports_refresh()
 
-    def reports_refresh(self):
+    def _reports_refresh_body(self):
         if not hasattr(self, "tree_best"):
             return
         day = self._rep_day()
@@ -190,22 +191,28 @@ class OpsTabsMixin:
                 money(r.get("purchase_returns_total", 0)), r.get("purchase_returns_count", 0),
             )
         )
-        try:
-            self.rep_cards["total"].set_values(
-                money(r["total"]),
-                "نقدي %s • كارت %s • محفظة %s • آجل %s" % (
-                    money(r["cash"]), money(r["card"]), money(r.get("wallet", 0)),
-                    money(r["credit"])))
-            self.rep_cards["profit"].set_values(money(r["profit"]), "المصروفات: %s" % money(r["expenses"]))
-            self.rep_cards["count"].set_values(str(r["count"]), "فواتير مكتملة")
-            self.rep_cards["net"].set_values(money(r["net_profit"]), "بعد خصم المصروفات")
-        except Exception:
-            pass
+        self.rep_cards["total"].set_values(
+            money(r["total"]),
+            "نقدي %s • كارت %s • محفظة %s • آجل %s" % (
+                money(r["cash"]), money(r["card"]), money(r.get("wallet", 0)),
+                money(r["credit"])))
+        self.rep_cards["profit"].set_values(money(r["profit"]), "المصروفات: %s" % money(r["expenses"]))
+        self.rep_cards["count"].set_values(str(r["count"]), "فواتير مكتملة")
+        self.rep_cards["net"].set_values(money(r["net_profit"]), "بعد خصم المصروفات")
         best = self.db.report_best_sellers(day)
         if not best:
             ui_theme.set_table_rows(self.tree_best, [("لا توجد مبيعات في هذا اليوم بعد", "—", "—")])
         else:
             ui_theme.set_table_rows(self.tree_best, [(b["trade_en"], b["units"], money(b["total"])) for b in best])
+
+    def reports_refresh(self, *args, **kwargs):
+        """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره
+        بيتسجل في error.log وبيظهر بكود على الشاشة، والشاشة بتفضل شغالة بآخر
+        قيم صح. قبل كده كان `except Exception: pass` بيغطي نص الجسم بس."""
+        try:
+            return self._reports_refresh_body(*args, **kwargs)
+        except Exception as exc:
+            return ui_failures.screen_failed(self, exc, "ui_tabs_ops.reports_refresh", caption="lbl_rep")
 
     # ---------- Attendance / Branches / Employee Sales ----------
     def attendance_dialog(self):
@@ -770,31 +777,37 @@ class OpsTabsMixin:
         self._inv_no.clear()
         self._inv_refresh()
 
-    def _inv_refresh(self):
+    def __inv_refresh_body(self):
         if getattr(self, "_inv_win", None) is None or not self._inv_win.isVisible():
             return
+        self._inv_rows = self.db.get_all_sales(**self._inv_filters())
+        rows = []
+        for s in self._inv_rows:
+            dt = ar_datetime(s.get("created_at") or s.get("date") or "")
+            src = "موبايل" if s.get("source") == "mobile" else "كمبيوتر"
+            pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
+                   "prepaid": "مدفوع مقدماً",
+                   "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
+            printed = "مطبوعة" if s.get("printed_at") else "بانتظار الطباعة"
+            rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
+        ui_theme.set_table_rows(self._inv_tree, rows)
+        total = sum(s["total"] for s in self._inv_rows)
+        # v7.05: الشاشة بتجيب أول 500 فاتورة. لو العدد وصل السقف،
+        # لازم تتقال الحقيقة بدل ما الرقم يتقري كأنه كل الفواتير.
+        _cap = ""
+        if len(self._inv_rows) >= 500:
+            _cap = " (أول %d فاتورة — ضيّق التاريخ عشان تشوف الباقي)" % 500
+        self._inv_count.setText("عدد الفواتير: %d — الإجمالي: %s%s"
+                                % (len(self._inv_rows), money(total), _cap))
+
+    def _inv_refresh(self, *args, **kwargs):
+        """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره
+        بيتسجل في error.log وبيظهر بكود على الشاشة، والشاشة بتفضل شغالة بآخر
+        قيم صح. قبل كده كان `except Exception: pass` بيغطي نص الجسم بس."""
         try:
-            self._inv_rows = self.db.get_all_sales(**self._inv_filters())
-            rows = []
-            for s in self._inv_rows:
-                dt = ar_datetime(s.get("created_at") or s.get("date") or "")
-                src = "موبايل" if s.get("source") == "mobile" else "كمبيوتر"
-                pay = {"cash": "نقدي", "card": "كارت", "wallet": "محفظة",
-                       "prepaid": "مدفوع مقدماً",
-                       "credit": "آجل"}.get(s.get("payment_method"), s.get("payment_method") or "")
-                printed = "مطبوعة" if s.get("printed_at") else "بانتظار الطباعة"
-                rows.append((s["invoice_no"], dt, s.get("customer_name") or "عميل نقدي", src, pay, s.get("item_count", ""), money(s["total"]), printed))
-            ui_theme.set_table_rows(self._inv_tree, rows)
-            total = sum(s["total"] for s in self._inv_rows)
-            # v7.05: الشاشة بتجيب أول 500 فاتورة. لو العدد وصل السقف،
-            # لازم تتقال الحقيقة بدل ما الرقم يتقري كأنه كل الفواتير.
-            _cap = ""
-            if len(self._inv_rows) >= 500:
-                _cap = " (أول %d فاتورة — ضيّق التاريخ عشان تشوف الباقي)" % 500
-            self._inv_count.setText("عدد الفواتير: %d — الإجمالي: %s%s"
-                                    % (len(self._inv_rows), money(total), _cap))
-        except Exception:
-            pass
+            return self.__inv_refresh_body(*args, **kwargs)
+        except Exception as exc:
+            return ui_failures.screen_failed(self, exc, "ui_tabs_ops._inv_refresh", caption="_inv_count")
 
     def _inv_export_csv(self):
         rows = [
@@ -2182,7 +2195,7 @@ class OpsTabsMixin:
         tab.addWidget(self.tree_ai_exp)
         self.ai_refresh()
 
-    def ai_refresh(self):
+    def _ai_refresh_body(self):
         """Start the forecast on a worker thread (v6.31).
 
         The forecast walks the whole catalog, which used to freeze the UI for
@@ -2205,15 +2218,12 @@ class OpsTabsMixin:
         self._ai_thread_running = True
         self._ai_seq = getattr(self, "_ai_seq", 0) + 1
         seq = self._ai_seq
-        try:
-            self.lbl_ai_summary.setText(
-                "⏳ جارٍ حساب التنبؤ… (أفق %d يوم، مدة توريد %d يوم)" % (horizon, lead)
-            )
-            self.ai_cards["critical"].set_values("…")
-            self.ai_cards["high"].set_values("…")
-            self.ai_cards["loss"].set_values("…")
-        except Exception:
-            pass
+        self.lbl_ai_summary.setText(
+            "⏳ جارٍ حساب التنبؤ… (أفق %d يوم، مدة توريد %d يوم)" % (horizon, lead)
+        )
+        self.ai_cards["critical"].set_values("…")
+        self.ai_cards["high"].set_values("…")
+        self.ai_cards["loss"].set_values("…")
 
         import cloud_sync
         db_path = self.db.path
@@ -2247,8 +2257,8 @@ class OpsTabsMixin:
             finally:
                 try:
                     wdb.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    ui_failures.screen_failed(self, exc, "ui_tabs_ops.ai_refresh", caption="lbl_ai_summary")
 
         def done(result, error):
             def ui():
@@ -2258,14 +2268,23 @@ class OpsTabsMixin:
                 if error is not None or result is None:
                     try:
                         self.lbl_ai_summary.setText("⚠️ تعذر حساب التنبؤ: %s" % error)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        ui_failures.screen_failed(self, exc, "ui_tabs_ops.ai_refresh", caption="lbl_ai_summary")
                     return
                 self._ai_apply(result)
 
             self._ui_post(ui)
 
         cloud_sync.run_in_background(work, done)
+
+    def ai_refresh(self, *args, **kwargs):
+        """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره
+        بيتسجل في error.log وبيظهر بكود على الشاشة، والشاشة بتفضل شغالة بآخر
+        قيم صح. قبل كده كان `except Exception: pass` بيغطي نص الجسم بس."""
+        try:
+            return self._ai_refresh_body(*args, **kwargs)
+        except Exception as exc:
+            return ui_failures.screen_failed(self, exc, "ui_tabs_ops.ai_refresh", caption="lbl_ai_summary")
 
     def _ai_apply(self, result):
         """Paint a finished forecast result (UI thread only)."""

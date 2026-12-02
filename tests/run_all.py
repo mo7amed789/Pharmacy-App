@@ -137,7 +137,8 @@ def main():
                  "test_role_guard_v726.py",
                  "test_admin_surface_v727.py",
                  "test_attendance_totals_v728.py",
-                 "test_dashboard_refresh_v731.py"):
+                 "test_dashboard_refresh_v731.py",
+                 "test_screen_failed_v732.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
