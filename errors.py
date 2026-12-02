@@ -169,6 +169,12 @@ _TECH_PATTERNS = (
 
 # أسباب معروفة بنعرفها من نص الرسالة نفسه
 _TEXT_CAUSES = (
+    # v7.14: تلف الملف كان بيرجّع «جرّب تاني» بس — يعني الكاشير يعيد البيع
+    # على ملف تالف ويخسر الفاتورة كل مرة من غير ما يعرف السبب.
+    (("malformed", "not a database", "file is encrypted or is not a database",
+      "database corruption", "corrupt"),
+     "ملف قاعدة البيانات فيه تلف — البرنامج مش هيقدر يكمّل عليه. اقفل "
+     "البرنامج، واستعيد آخر نسخة احتياطية سليمة من شاشة النسخ الاحتياطي."),
     (("database is locked", "database is busy", "database table is locked"),
      "البرنامج مشغول في نفس اللحظة على نفس الملف — استنى ثانية وجرّب تاني."),
     (("unique constraint", "constraint failed"),

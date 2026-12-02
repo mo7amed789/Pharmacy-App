@@ -117,7 +117,12 @@ class NoScreenClaimsPrintingAnyMore(unittest.TestCase):
 
 class VersionBumped(unittest.TestCase):
     def test_version_string(self):
-        self.assertIn("صيدلية المؤسسة v7.09", src("main.py"))
+        # v7.14: كان بيثبّت النسخة على 7.09 بالظبط، فبقى أحمر من v7.10
+        # لحد دلوقتي من غير ما حد ياخد باله. المطلوب إن النسخة 7.09 أو أحدث.
+        import re
+        m = re.search(r"صيدلية المؤسسة v(\d+)\.(\d+)", src("main.py"))
+        self.assertIsNotNone(m, "مفيش رقم نسخة في main.py")
+        self.assertGreaterEqual((int(m.group(1)), int(m.group(2))), (7, 9))
 
 
 if __name__ == "__main__":
