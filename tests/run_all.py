@@ -115,7 +115,8 @@ def main():
                  "test_shift_money_v703.py",
                  "test_prepaid_refund_v704.py",
                  "test_reports_v705.py",
-                 "test_dialogs_v706.py"):
+                 "test_dialogs_v706.py",
+                 "test_pos_layout_v707.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",

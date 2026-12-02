@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.06 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.07 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -956,6 +956,20 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
             # columns fit without clipping (they were cut to ~690px). Qt
             # re-distributes by size hints on every resize, so the ratio is
             # re-applied here instead of once at build time.
+            if want == Qt.Vertical:
+                # v7.07: الشاشة الضيقة بتحوّل الـsplitter رأسي (نتائج فوق،
+                # فاتورة تحت). لو الارتفاع قليل كان الكارتين بيركبوا فوق
+                # بعضهم. بنطلّب ارتفاع يكفي الاتنين، والصفحة بتتمرّر.
+                need = 0
+                for i in range(split.count()):
+                    child = split.widget(i)
+                    if child is not None:
+                        need += child.minimumSizeHint().height()
+                split.setMinimumHeight(max(220, need + split.handleWidth()))
+            else:
+                # v6.50: في الوضع الأفقي ميحجزش ارتفاع أكبر من المتاح،
+                # فآخر سطر في الصفحة مايتقصّش عند 1366×768.
+                split.setMinimumHeight(220)
             span = split.width() if want == Qt.Horizontal else split.height()
             if span > 320:
                 first = int(span * 0.63)

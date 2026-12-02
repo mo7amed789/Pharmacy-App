@@ -437,6 +437,9 @@ class CoreTabsMixin:
         self.e_barcode = LineEdit()
         self.e_barcode.setPlaceholderText("امسح الباركود ثم اضغط Enter")
         self.e_barcode.setMinimumWidth(150)
+        # v7.07: الباركود مش محتاج خانة بعرض الشاشة كلها. سقف 360px خلّى زر
+        # «إضافة بالباركود» جنب الخانة بدل ما يروح آخر الشاشة بعيد عن عينه.
+        self.e_barcode.setMaximumWidth(360)
         self.e_barcode.setFont(ui_theme.qfont(13))
         self.e_barcode.returnPressed.connect(self.pos_scan)
         top.addWidget(self.e_barcode)
@@ -444,6 +447,7 @@ class CoreTabsMixin:
         btn_scan = PrimaryPushButton("إضافة بالباركود")
         btn_scan.clicked.connect(self.pos_scan)
         top.addWidget(btn_scan)
+        top.addStretch(1)
 
         tab.addWidget(top_card)
 
@@ -465,9 +469,12 @@ class CoreTabsMixin:
         # والتركيز الأول بيفضل على الباركود لأن الكاشير بيمسح بالباركود.
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
-        search_row.addWidget(BodyLabel("بحث بالاسم / المادة الفعالة:"))
+        # v7.07: شيلنا اللافتة اللي كانت بتتقطع سطرين («بحث بالاسم / المادة
+        # الفعالة:») — نفس الكلام بقى في placeholder الخانة، والخانة واخدة
+        # عرض الصف كله فالكاشير بيشوف اللي بيكتبه من أول حرف.
         self.e_search = SearchLineEdit()
         self.e_search.setPlaceholderText("اكتب اسم الصنف أو المادة الفعالة...")
+        self.e_search.setAccessibleName("بحث بالاسم أو المادة الفعالة")
         self.e_search.setMinimumWidth(150)
         self.e_search.textChanged.connect(lambda _t: self._debounce("pos_search", 120, self.pos_search_refresh))
         self.e_search.returnPressed.connect(self.pos_search_enter)
@@ -477,8 +484,10 @@ class CoreTabsMixin:
         search_row.addWidget(btn_s)
         left.addLayout(search_row)
 
-        left.addWidget(StrongBodyLabel("نتائج البحث (اضغط مرتين للإضافة):"))
-        self.list_search = self.make_drug_search_tree(min_height=110)
+        # v7.07: «اضغط مرتين» مكتوبة مرة واحدة في سطر الاختصارات فوق، فالعنوان
+        # هنا قصير. والجدول بقى أطول (150px ≈ 4 صفوف) بدل 110 (صفين).
+        left.addWidget(StrongBodyLabel("نتائج البحث:"))
+        self.list_search = self.make_drug_search_tree(min_height=150)
         self.list_search.drugActivated.connect(lambda _d: self.pos_add_selected())
         try:
             self.list_search.itemSelectionChanged.connect(self._pos_units_from_selection)
@@ -510,6 +519,9 @@ class CoreTabsMixin:
 
         self.lbl_alt = CaptionLabel("بدائل بنفس المادة الفعالة تظهر هنا عند اختيار دواء.")
         self.lbl_alt.setWordWrap(True)
+        # v7.07: السطر ده مكانه مش محجوز على الفاضي — بيظهر أول ما يبقى فيه
+        # كلام (بعد اختيار دواء)، والمساحة اللي كان واخدها راحت لجدول النتائج.
+        self.lbl_alt.setVisible(False)
         left.addWidget(self.lbl_alt)
         mid.addWidget(left_card)
 
@@ -786,6 +798,7 @@ class CoreTabsMixin:
             self.lbl_alt.setText(txt)
         else:
             self.lbl_alt.setText("لا توجد بدائل مسجلة بنفس المادة الفعالة.")
+        self.lbl_alt.setVisible(True)
 
     def pos_add_drug(self, drug, pack_level, qty):
         if pack_level not in allowed_units(drug):
