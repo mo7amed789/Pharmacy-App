@@ -36,7 +36,7 @@ from app_helpers import (
     strict_float,
     strict_int,
 )
-from database import DB
+from database import DB, SchemaMismatchError
 import ui_dialogs
 import ui_dialogs as messagebox
 from ui_login import LoginWindow, force_password_change_dialog
@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.20 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.21 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1114,6 +1114,12 @@ def main():
 
     try:
         db = DB()
+    except SchemaMismatchError as exc:
+        # v7.21: القاعدة والبرنامج مش متفقين — بنقف بجملة واحدة، ومفيش
+        # استعادة تلقائية هنا: القاعدة مش تالفة، هي بس من إصدار تاني.
+        _startup_log("schema mismatch: %s" % exc)
+        _show_fatal_error("إصدار قاعدة البيانات", exc.sentence, "")
+        return
     except Exception as exc:
         restored = _try_restore_latest_backup()
         db = None
