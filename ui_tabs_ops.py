@@ -235,6 +235,18 @@ class OpsTabsMixin:
                                  (140, 130, 150, 150), stretch_cols=(0,), min_height=110)
         nl.addWidget(tree_now)
 
+        # v7.24: الوردية الحالية — مين فيها وكل واحد قعد كام ساعة.
+        shift_card = CardWidget()
+        shl = QVBoxLayout(shift_card)
+        shl.setContentsMargins(12, 8, 12, 8)
+        shl.setSpacing(4)
+        lbl_shift = StrongBodyLabel("الوردية الحالية: —")
+        shl.addWidget(lbl_shift)
+        tree_shift = TableWidget()
+        ui_theme.configure_table(tree_shift, ("الموظف", "الدور", "دخل الوردية", "الساعات"),
+                                 (150, 110, 165, 120), stretch_cols=(0,), min_height=100)
+        shl.addWidget(tree_shift)
+
         filt = {}
         today = date.today().isoformat()
         tree = TableWidget()
@@ -261,8 +273,42 @@ class OpsTabsMixin:
                 ) for r in rows_now],
             )
 
+        def refresh_shift():
+            try:
+                bid = self.db.scope_branch
+                if (bid or 0) > 0:
+                    sh = self.db.open_branch_shift(bid)
+                    sid = sh["id"] if sh else None
+                else:
+                    sid = self.db.active_shift_id()
+                rows = self.db.shift_roster(sid) if sid else []
+                sh_row = None
+                if sid:
+                    sh_row = self.db.conn.execute("SELECT opened_at FROM shifts WHERE id=?", (sid,)).fetchone()
+            except Exception:
+                rows, sh_row = [], None
+            if not sid:
+                lbl_shift.setText("الوردية الحالية: مفيش وردية مفتوحة")
+                ui_theme.set_table_rows(tree_shift, [("افتح وردية من شاشة الورديات", "—", "—", "—")])
+                return
+            lbl_shift.setText("الوردية الحالية #%d — مفتوحة من %s — %d موظف" % (
+                sid, ar_datetime(sh_row["opened_at"]) if sh_row else "—", len(rows)))
+            if not rows:
+                ui_theme.set_table_rows(tree_shift, [("مفيش موظف مسجّل في الوردية", "—", "—", "—")])
+                return
+            ui_theme.set_table_rows(
+                tree_shift,
+                [(
+                    r.get("full_name") or r["username"],
+                    "مدير" if r.get("role") == "admin" else "موظف",
+                    ar_datetime(r["check_in"]) if r.get("check_in") else "—",
+                    ("%.2f ساعة" % r["hours"]) if r.get("hours") is not None else "—",
+                ) for r in rows],
+            )
+
         def refresh():
             refresh_now()
+            refresh_shift()
             op = self.db.attendance_open_for(self.username)
             lbl.setText(("حاضر منذ %s" % ar_datetime(op["check_in"])) if op else "لم يتم تسجيل حضور")
             d1 = filt["from"].text().strip() if filt else (date.today() - timedelta(days=30)).isoformat()
@@ -351,6 +397,7 @@ class OpsTabsMixin:
 
         lay.addLayout(top)
         lay.addWidget(now_card)
+        lay.addWidget(shift_card)
         if self.is_admin:
             fr = QHBoxLayout()
             fr.addWidget(BodyLabel("الموظف (فارغ = الكل):"))
