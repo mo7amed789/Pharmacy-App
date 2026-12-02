@@ -1831,6 +1831,9 @@ class DB:
         return cur.lastrowid
 
     def update_location(self, loc_id, name=None, code=None):
+        # v7.17: تعديل مكان كان مفتوح لأي مستخدم — الإضافة والحذف كانوا
+        # محميين والتعديل لأ. تعديل مكان بيغيّر بيانات أساسية زي اسمه وكوده.
+        self._guard_admin()
         row = self.conn.execute("SELECT * FROM item_locations WHERE id=?", (loc_id,)).fetchone()
         if not row:
             raise ValueError("المكان غير موجود")
@@ -1913,6 +1916,8 @@ class DB:
         return cur.lastrowid
 
     def update_dosage(self, dosage_id, code=None, name_ar=None, name_en=None, values_text=None):
+        # v7.17: نفس الفجوة — إضافة الجرعة وحذفها محميين والتعديل مكانش.
+        self._guard_admin()
         row = self.conn.execute("SELECT * FROM dosages WHERE id=?", (dosage_id,)).fetchone()
         if not row:
             raise ValueError("الجرعة غير موجودة")
@@ -3830,6 +3835,8 @@ class DB:
 
     # ---------- purchases / suppliers ----------
     def add_supplier(self, name, phone="", address=""):
+        # v7.17: الموردين بيانات أساسية — كانت مفتوحة لأي مستخدم.
+        self._guard_admin()
         if not (name or "").strip():
             raise ValueError("اسم المورد مطلوب")
         c = self.conn.cursor()
@@ -4087,6 +4094,10 @@ class DB:
             raise ValueError("حد الائتمان غير صالح")
         if credit_limit < 0:
             raise ValueError("حد الائتمان لا يمكن أن يكون سالباً")
+        # v7.17: إنشاء عميل عادي شغل كاشير، لكن تحديد حد ائتمان (فلوس) مش
+        # شغله. الحد الموجب بيتحدد من المدير بس؛ الصفر بيفضل متاح للكاشير.
+        if credit_limit > 0:
+            self._guard_admin()
         c = self.conn.cursor()
         c.execute(
             "INSERT INTO customers (name, phone, credit_limit, notes, created_at, branch_id) VALUES (?,?,?,?,?,?)",
