@@ -1140,6 +1140,12 @@ class DB:
             username TEXT NOT NULL, branch_id INTEGER,
             check_in TEXT NOT NULL, check_out TEXT DEFAULT '',
             note TEXT DEFAULT '', created_by TEXT DEFAULT '')""")
+        # v7.34: attendance can be linked to the shift it was worked in.
+        # Additive and idempotent. Old rows keep shift_id NULL (= not linked,
+        # the roster still derives them by time overlap, exactly as before).
+        acols0 = [r[1] for r in self.conn.execute("PRAGMA table_info(attendance)").fetchall()]
+        if "shift_id" not in acols0:
+            self.conn.execute("ALTER TABLE attendance ADD COLUMN shift_id INTEGER")
         for table in ("batches", "sales", "expenses", "purchases", "stock_movements", "customer_payments"):
             cols = [r[1] for r in self.conn.execute("PRAGMA table_info(%s)" % table).fetchall()]
             if "branch_id" not in cols:
@@ -1345,12 +1351,22 @@ class DB:
             raise ValueError("المستخدم غير موجود")
         if self.attendance_open_for(username):
             raise ValueError("تم تسجيل الحضور بالفعل، سجّل الانصراف أولاً")
+        sh = self.open_shift_for(username)
         c = self.conn.execute(
-            "INSERT INTO attendance (username, branch_id, check_in, created_by) VALUES (?,?,?,?)",
-            (username, self.user_branch_id(username), _now(), username))
-        self._audit_row(username, "attendance_in", "", entity="attendance", entity_id=c.lastrowid)
+            "INSERT INTO attendance (username, branch_id, check_in, created_by, shift_id) VALUES (?,?,?,?,?)",
+            (username, self.user_branch_id(username), _now(), username, sh["id"] if sh else None))
+        self._audit_row(username, "attendance_in", "", entity="attendance", entity_id=c.lastrowid,
+                        shift_id=sh["id"] if sh else None)
         self.conn.commit()
         return c.lastrowid
+
+    def _link_open_attendance(self, username, shift_id):
+        """v7.34: an attendance row that is open (no check-out yet) and not
+        linked gets the shift the person just opened or joined. Rows that
+        are already linked, closed, or manual are never touched."""
+        self.conn.execute(
+            "UPDATE attendance SET shift_id=? WHERE username=? AND check_out='' AND shift_id IS NULL",
+            (shift_id, username))
 
     def check_out(self, username):
         row = self.attendance_open_for(username)
@@ -4766,6 +4782,7 @@ class DB:
         shift_id = c.lastrowid
         c.execute("INSERT INTO shift_members (shift_id, username, joined_at) VALUES (?,?,?)",
                   (shift_id, cashier, _now()))
+        self._link_open_attendance(cashier, shift_id)
         self._audit_row(cashier, "open_shift", "shift %s" % shift_id, entity="shift", entity_id=shift_id,
                         after={"opening_float": opening_float}, branch_id=bid, shift_id=shift_id)
         self.conn.commit()
@@ -4792,6 +4809,7 @@ class DB:
             raise ValueError("لا توجد وردية مفتوحة في فرعك لتنضم إليها")
         self.conn.execute("INSERT OR IGNORE INTO shift_members (shift_id, username, joined_at) VALUES (?,?,?)",
                           (sh["id"], username, _now()))
+        self._link_open_attendance(username, sh["id"])
         self._audit_row(username, "join_shift", "shift %s" % sh["id"], entity="shift", entity_id=sh["id"],
                         branch_id=sh.get("branch_id"), shift_id=sh["id"])
         self.conn.commit()
@@ -4840,8 +4858,9 @@ class DB:
             first_in = ""
             last_out = ""
             for a in self.conn.execute(
-                    "SELECT check_in, check_out FROM attendance WHERE username=? ORDER BY check_in",
-                    (m["username"],)).fetchall():
+                    "SELECT check_in, check_out FROM attendance WHERE username=?"
+                    " AND (shift_id=? OR shift_id IS NULL) ORDER BY check_in",
+                    (m["username"], sh["id"])).fetchall():
                 try:
                     a_in = datetime.fromisoformat(a["check_in"])
                 except (ValueError, TypeError):
