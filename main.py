@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v6.97 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v6.98 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1115,6 +1115,7 @@ def main():
     # v6.93: تحذير الترخيص — تحذير بس، مفيش حجب هنا. المدير بيشوفه دايماً،
     # والكاشير بيشوفه بس لو وقف البيع مشغّل على الجهاز ده (وهو مقفول
     # افتراضياً، فشاشة الكاشير زي ما هي بالحرف).
+    _lic_warn = ""
     try:
         import licensing as _lic_w
         _lic_warn = _lic_w.warning_text(db)
@@ -1123,6 +1124,22 @@ def main():
             _startup_log("licence banner: %s" % _lic_w.effective(db)["state"])
     except Exception as _e:
         _startup_log("licence banner skipped: %s" % type(_e).__name__)
+    # v6.98: تحذير النسخ الاحتياطي — للمدير بس، تحذير من غير أي حجب.
+    # قبل كده فشل النسخ كان بيتسجل في الإعدادات بس، فممكن يعدّي أسبوع
+    # من غير ما حد ياخد باله إن مفيش نسخة.
+    if self.is_admin:
+        try:
+            import automation as _auto
+            import secure_backup as _sb
+            _warns = [_lic_warn] if _lic_warn else []
+            for _w in (_auto.backup_warning(db), _sb.warning(db, BASE)):
+                if _w:
+                    _warns.append(_w)
+            if _warns:
+                self.show_banner("\n".join(_warns), "warning", toast=False)
+                _startup_log("startup warnings: %d" % len(_warns))
+        except Exception as _e:
+            _startup_log("backup warning skipped: %s" % type(_e).__name__)
     # v6.88: أول تشغيل على قاعدة جديدة — كلمة سر عشوائية بدل admin123،
     # بتتعرض مرة واحدة. قاعدة موجودة مبتتلمسش (الدالة بترجع {} بنفسها).
     try:

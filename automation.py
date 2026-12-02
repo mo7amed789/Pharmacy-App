@@ -175,3 +175,24 @@ def status_text(db):
         if err_b:
             lines.append("آخر خطأ نسخ: " + err_b)
     return "\n".join(lines)
+
+BACKUP_STALE_HOURS = 48
+
+
+def backup_warning(db):
+    """جملة تحذير لو النسخة اليومية مش بتشتغل، أو ''. مفيش حجب هنا.
+
+    v6.98: الخطأ كان بيتسجل في الإعدادات بس — يعني صاحب الصيدلية ما يعرفش
+    إن النسخ واقف إلا لو فتح الشاشة. التحذير ده بيظهر في شريط الحالة
+    عند التشغيل (للمدير بس).
+    """
+    if db.get_setting(K_BACKUP_ENABLED, "1") == "0":
+        return ""
+    err = db.get_setting(K_BACKUP_ERROR, "")
+    if err:
+        return ("النسخة الاحتياطية اليومية فشلت آخر مرة: %s — اتأكد من مجلد "
+                "النسخ ومن مساحة القرص." % str(err)[:120])
+    last = db.get_setting(K_BACKUP_LAST, "")
+    if last and _hours_since(last) >= BACKUP_STALE_HOURS:
+        return ("آخر نسخة احتياطية يومية كانت %s — النسخ ممكن يكون واقف." % last)
+    return ""
