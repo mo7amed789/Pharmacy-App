@@ -93,9 +93,11 @@ class DeliveryMoneyTests(unittest.TestCase):
         summ = self.db.shift_summary(self.shift_id)
         due = delivery.cash_due_for_driver_shift(self.db, self.driver, self.shift_id)
         self.assertEqual(0.0, due["cash"])                      # السواق بيحصّل صفر
-        self.assertEqual(0.0, summ["expected_cash"])            # الدرج مايتغيّرش
+        # v7.03: الفلوس بقت تتسجل وقت ما تتقبض (وقت الطلبية) كإيصال،
+        # فالمتوقع 55 مش صفر — والتسليم نفسه مش بيزوّدها تاني.
+        self.assertEqual(55.0, summ["expected_cash"])
         self.assertEqual(55.0, summ["prepaid_total"])           # ظاهرة لوحدها
-        closed = self.db.close_shift(self.shift_id, counted_cash=0.0, actor="admin")
+        closed = self.db.close_shift(self.shift_id, counted_cash=55.0, actor="admin")
         self.assertEqual(0.0, closed["difference"])
         row = self.db.conn.execute(
             "SELECT prepaid_total FROM shifts WHERE id=?", (self.shift_id,)).fetchone()
@@ -136,7 +138,8 @@ class DeliveryMoneyTests(unittest.TestCase):
         self.assertEqual(before, after)                       # مفيش فاتورة ناقصة
         self.assertEqual("out", delivery.get_order(self.db, oid)["status"])  # لسه مع السواق
         summ = self.db.shift_summary(self.shift_id)
-        self.assertEqual(0.0, summ["expected_cash"])
+        # الإيصال اللي اتقبض وقت الطلبية لسه في الدرج (مفيش فاتورة اتعملت)
+        self.assertEqual(55.0, summ["expected_cash"])
         self.assertEqual(0.0, summ["prepaid_total"])
 
     # ---------------- 6) an edit keeps the fee ----------------
