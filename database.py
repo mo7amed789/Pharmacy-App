@@ -21,6 +21,7 @@ FEFO: sales always take from the batch with the nearest expiry first.
 import csv
 import functools
 import hashlib
+import json
 import hmac
 import math
 import os
@@ -2142,10 +2143,21 @@ class DB:
             c.execute("INSERT INTO customers (name, phone, credit_limit, created_at) VALUES (?,?,?,?)",
                       ("عميل نقدي", "", 0, _now()))
         if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+            # v7.19 (Finding 9): مفيش كلمة سر افتراضية بتتكتب في الملف خالص.
+            # قبل كده كان بيتكتب admin123/cashier123 وبعدين rotate بيغيّرها
+            # — يعني لو rotate ماوصلتش (انهيار قبلها، أو الملف اتعمل من
+            # سيرفر الموبايل) كانت الكلمة الافتراضية بتفضل شغالة.
+            _pw_admin = _random_password()
+            _pw_cashier = _random_password()
             c.execute("INSERT INTO users (username, password_hash, role, full_name) VALUES (?,?,?,?)",
-                      ("admin", _hash("admin123"), "admin", "المدير"))
+                      ("admin", _hash(_pw_admin), "admin", "المدير"))
             c.execute("INSERT INTO users (username, password_hash, role, full_name) VALUES (?,?,?,?)",
-                      ("cashier", _hash("cashier123"), "cashier", "الكاشير"))
+                      ("cashier", _hash(_pw_cashier), "cashier", "الكاشير"))
+            c.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                      ("first_run_credentials",
+                       json.dumps({"admin": _pw_admin, "cashier": _pw_cashier})))
+            c.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                      ("first_run_password_pending", "1"))
         c.execute("INSERT OR IGNORE INTO settings VALUES (?,?)",
                   ("pharmacy_name", "صيدلية المؤسسة"))
         self.conn.commit()
