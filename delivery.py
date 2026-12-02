@@ -401,14 +401,24 @@ def mark_picked(db, order_id, driver_id, ip=""):
                          "لازم تتحضّر الأول" %
                          AR_STATUS.get(o["status"], o["status"]))
     reserve_for_order(db, order_id, user=o.get("prepared_by") or "", ip=ip)
-    db.conn.execute(
-        "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out' WHERE id=?",
-        (driver_id, _now(), order_id))
-    db.conn.commit()
-    db.conn.execute(
-        "INSERT INTO delivery_pickup_log (order_id, driver_id, ok, reason, ip, created_at)"
-        " VALUES (?,?,1,'',?,?)", (order_id, driver_id, ip or "", _now()))
-    db.conn.commit()
+    # v6.97: التحديث وسطر الاستلام في معاملة واحدة. قبل كده كان فيه
+    # commit في النص: لو الجهاز وقع أو الكهربا قطعت بينهم، الطلبية كانت
+    # بتفضل «خرجت مع السواق» من غير أي سطر في سجل الاستلام — يعني مفيش
+    # دليل مين خدها. دلوقتي يا الاتنين يا ولا واحد.
+    try:
+        db.conn.execute(
+            "UPDATE delivery_orders SET driver_id=?, picked_at=?, status='out' WHERE id=?",
+            (driver_id, _now(), order_id))
+        db.conn.execute(
+            "INSERT INTO delivery_pickup_log (order_id, driver_id, ok, reason, ip, created_at)"
+            " VALUES (?,?,1,'',?,?)", (order_id, driver_id, ip or "", _now()))
+        db.conn.commit()
+    except Exception:
+        try:
+            db.conn.rollback()
+        except Exception:
+            pass
+        raise
 
 
 def log_pickup_fail(db, order_no, code, reason, ip=""):
