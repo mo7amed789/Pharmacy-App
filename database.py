@@ -1601,6 +1601,24 @@ class DB:
                ORDER BY closed_at DESC, id DESC LIMIT ?""", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
 
+    def late_sales_for_shift(self, shift_id):
+        """v7.11: فواتير اتكتبت بعد ما الوردية اتقفلت.
+
+        السباق اللي ده بيوضحه: الموبايل بيبيع في نفس اللحظة اللي اللابتوب
+        بيقفل فيها الوردية. الفاتورة بتتحفظ، بس فلوسها مش داخلة في الأرقام
+        اللي اتخزنت للوردية وقت الإقفال — يعني الدرج اللي اتعد ما كانش
+        فيه الفلوس دي. مش بنشطب ولا بنعدل حاجة: بنعرضها في سجل الورديات
+        عشان تبان وتتحسب في الوردية اللي بعدها.
+        """
+        row = self.conn.execute(
+            "SELECT closed_at FROM shifts WHERE id=?", (shift_id,)).fetchone()
+        if not row or not row["closed_at"]:
+            return []
+        return [dict(r) for r in self.conn.execute(
+            """SELECT id, invoice_no, total, payment_method, source, created_at
+               FROM sales WHERE shift_id=? AND created_at>? ORDER BY id""",
+            (shift_id, row["closed_at"])).fetchall()]
+
     def _migrate_v6_42(self):
         """v6.42 — sale units with their own conversion and price (additive).
 
@@ -3178,6 +3196,20 @@ class DB:
         if payment_method == "credit":
             self._check_credit(customer_id, total - paid)
         change = _round(max(0.0, paid - total)) if payment_method == "cash" else 0.0
+        # v7.11: إعادة فحص الوردية جوه قفل الكتابة. الموبايل بيختار ورديته
+        # قبل ما يكتب، فلو اللابتوب قفل الوردية في اللحظة دي الفاتورة كانت
+        # بتتسجل على درج مقفول ومحدش يعرف. دلوقتي بتتحفظ من غير وردية
+        # (بتظهر في «مبيعات بدون وردية» بتاعة الوردية اللي بعدها) —
+        # ومش بنرفض بيع على الكاشير أبداً.
+        if shift_id is not None:
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                pass
+            _sh = self.conn.execute(
+                "SELECT status FROM shifts WHERE id=?", (shift_id,)).fetchone()
+            if not _sh or (_sh["status"] or "") != "open":
+                shift_id = None
         # Insert with retry: PC POS and the mobile server use different
         # connections and can both compute the same next number — the
         # UNIQUE index rejects the loser, we retry with a fresh number.
@@ -3201,6 +3233,10 @@ class DB:
                 break
             except sqlite3.IntegrityError:
                 if _attempt == 4:
+                    try:
+                        self.conn.rollback()
+                    except Exception:
+                        pass
                     raise ValueError("تعذر إنشاء رقم فاتورة فريد — أعد المحاولة")
                 continue
         self._split_lines(c, sale_id, invoice_no, lines, cashier)
@@ -3435,6 +3471,20 @@ class DB:
         sale = c.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not sale or sale["status"] != "completed":
             raise ValueError("لا يمكن إرجاع هذه الفاتورة")
+        # v7.11: القفل الحقيقي على المرتجع. أول كتابة في المعاملة شرطية
+        # على الحالة، فاللي بيوصل متأخر (جهاز تاني، أو نفس الشاشة دوسة
+        # مرتين) بيرجع برسالة من غير ما يرجّع مخزون ولا يسجل استرداد
+        # تاني. قبل كده الفحص كان في بايثون بس، فاتنين يقدروا يرجّعوا
+        # نفس الفاتورة: مخزون مرتين واسترداد مرتين في الدرج.
+        claimed = c.execute(
+            "UPDATE sales SET status='returned' WHERE id=? AND status='completed'",
+            (sale_id,))
+        if claimed.rowcount != 1:
+            try:
+                self.conn.rollback()
+            except Exception:
+                pass
+            raise ValueError("الفاتورة دي مرتجعة خلاص")
         if return_shift_id is None:
             return_shift_id = sale["shift_id"]
         elif c.execute("SELECT id FROM shifts WHERE id=?",
@@ -3468,7 +3518,7 @@ class DB:
             c.execute("UPDATE customers SET balance=balance-? WHERE id=?",
                       (_round(float(sale["total"]) - float(sale["paid"] or 0)),
                        sale["customer_id"]))
-        c.execute("UPDATE sales SET status='returned' WHERE id=?", (sale_id,))
+        # (v7.11: الحالة اتقفلت فوق بأول المعاملة — مش هنا.)
         # STEP2 (2B): the refund belongs to the RETURNING shift.
         c.execute(
             """INSERT INTO sale_returns (sale_id, invoice_no, return_shift_id,
@@ -4432,6 +4482,14 @@ class DB:
             raise ValueError("مبلغ الدرج غير صالح")
         if counted_cash < 0:
             raise ValueError("مبلغ الدرج لا يمكن أن يكون سالباً")
+        # v7.11: قفل الكتابة قبل قراءة ملخص الوردية. قبل كده كان الملخص
+        # بيتقري من غير قفل وبعدين UPDATE، ففاتورة موبايل تقدر تتسجل في
+        # النص: تتعلق بوردية اتقفلت، وتفضل بره الأرقام اللي اتخزنت
+        # للوردية — الفرق يبان غلط ومحدش يحس.
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            pass
         summ = self.shift_summary(shift_id)
         # v6.65: الفرق بيتسجل دايماً؛ السبب بيتطلب بس لو الصيدلية فعّلت
         # الشرط ده، ولو الفرق عدّى المسموح. مفيش أي تعديل على أي مبلغ.
@@ -4451,6 +4509,10 @@ class DB:
              summ["expected_cash"], counted_cash,
              _round(counted_cash - summ["expected_cash"]), closer, reason, shift_id))
         if cur.rowcount == 0:
+            try:
+                self.conn.rollback()
+            except Exception:
+                pass
             raise ValueError("الوردية غير موجودة أو مغلقة بالفعل")
         self._audit_row(actor or self.actor, "close_shift",
                         "shift %s expected %.2f counted %.2f diff %.2f" % (
