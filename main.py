@@ -118,7 +118,7 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         # RTL comes from QApplication (ui_theme.apply_qt_theme / main()) and
         # cascades to every content widget automatically.
         self.setWindowTitle(
-            "صيدلية المؤسسة v7.12 | المستخدم: %s (%s)"
+            "صيدلية المؤسسة v7.13 | المستخدم: %s (%s)"
             % (self.username, "مدير" if self.is_admin else "موظف")
         )
         self.pal = ui_theme.apply_qt_theme(
@@ -1235,6 +1235,37 @@ def main():
         win.raise_()
         win.activateWindow()
         _startup_log("main window shown")
+
+        # v7.13: فحص سلامة الملف بعد ما النافذة تطلع — مش قبلها، عشان
+        # الفحص (٨٦ مللي على ١٠٠ ألف صنف) ميبطّأش أول نافذة. لو الملف
+        # فيه صفحة تالفة، البرنامج كان بيشتغل عادي ويقع بعدين في نص شغل
+        # برسالة عامة؛ دلوقتي بيقول من الأول إن الملف تعبان.
+        def _health_check_later():
+            try:
+                hdb = DB(path=db.path, init=False)
+                try:
+                    ok, detail = hdb.health_check()
+                finally:
+                    hdb.close()
+                db.set_setting("db_last_health",
+                               ("ok" if ok else detail)[:300])
+                if not ok:
+                    db.syslog("error", "database", "health_check_failed", detail)
+                    _startup_log("db health check FAILED: %s" % detail[:200])
+                    try:
+                        win.show_banner(
+                            "ملف قاعدة البيانات فيه مشكلة (%s). البرنامج شغال، "
+                            "بس اعمل نسخة احتياطية فوراً واستعيد آخر نسخة سليمة "
+                            "من شاشة النسخ الاحتياطي." % detail[:120],
+                            "error", toast=False)
+                    except Exception:
+                        pass
+                else:
+                    _startup_log("db health check: ok")
+            except Exception as _he:
+                _startup_log("db health check skipped: %s" % type(_he).__name__)
+
+        QTimer.singleShot(1500, _health_check_later)
 
         # v6.82: تصليح قواعد جدار الحماية من نفسه مع كل تشغيل — القواعد
         # المعروفة بتتحدد على شبكة الهوت سبوت (العامة) وlocalsubnet
