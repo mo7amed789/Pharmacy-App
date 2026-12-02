@@ -588,6 +588,7 @@ class DB:
         self._migrate_v6_82()
         self._migrate_v7_1()
         self._migrate_v7_3()
+        self._migrate_v7_4()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1532,6 +1533,35 @@ class DB:
             if "method" not in cols:
                 self.conn.execute(
                     "ALTER TABLE customer_payments ADD COLUMN method TEXT DEFAULT 'cash'")
+        self.conn.commit()
+
+    def _migrate_v7_4(self):
+        """v7.4: استرداد «المدفوع مقدماً» بيرجع بنفس طريقة القبض.
+
+        1) delivery_orders.prepaid_method: الطلبية المدفوعة مقدماً بتعرف
+           الفلوس جت إزاي (كاش / كارت / محفظة). الافتراضي كاش — الطلبيات
+           القديمة كلها كانت كاش فعلياً، فمفيش رقم بيتغيّر.
+        2) prepaid_receipts.note: سطر شرح على إيصال الاسترداد (مثلاً إن
+           الإيصال الأصلي اتقبض في وردية تانية) عشان اللي بيقفل الوردية
+           يفهم الفرق من غير ما يدوّر.
+
+        إضافي بس: عمودين بقيمة افتراضية، والبيانات القديمة ما بتتغيّرش."""
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(delivery_orders)").fetchall()]
+            if cols and "prepaid_method" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE delivery_orders ADD COLUMN prepaid_method TEXT DEFAULT 'cash'")
+        except Exception:
+            pass
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(prepaid_receipts)").fetchall()]
+            if cols and "note" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE prepaid_receipts ADD COLUMN note TEXT DEFAULT ''")
+        except Exception:
+            pass
         self.conn.commit()
 
     def _migrate_v6_65(self):
@@ -4297,13 +4327,26 @@ class DB:
         # المرتجعات اللي اتدفعت منها — الدرج بيتبع الفلوس.
         try:
             pre = c.execute(
-                """SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE 0 END),0) i,
-                          COALESCE(SUM(CASE WHEN kind='refund' THEN amount ELSE 0 END),0) r
+                """SELECT COALESCE(SUM(CASE WHEN kind='in'
+                                   AND COALESCE(method,'cash')='cash'
+                                   THEN amount ELSE 0 END),0) i,
+                          COALESCE(SUM(CASE WHEN kind='in'
+                                   AND COALESCE(method,'cash')<>'cash'
+                                   THEN amount ELSE 0 END),0) io,
+                          COALESCE(SUM(CASE WHEN kind='refund'
+                                   AND COALESCE(method,'cash')='cash'
+                                   THEN amount ELSE 0 END),0) r,
+                          COALESCE(SUM(CASE WHEN kind='refund'
+                                   AND COALESCE(method,'cash')<>'cash'
+                                   THEN amount ELSE 0 END),0) o
                    FROM prepaid_receipts WHERE shift_id=?""", (shift_id,)).fetchone()
             prepaid_in = float(pre["i"] or 0)
+            prepaid_in_other = float(pre["io"] or 0)
             prepaid_refund = float(pre["r"] or 0)
+            prepaid_refund_other = float(pre["o"] or 0)
         except Exception:
-            prepaid_in = prepaid_refund = 0.0
+            prepaid_in = prepaid_in_other = 0.0
+            prepaid_refund = prepaid_refund_other = 0.0
         cash_collected += payments_cash + prepaid_in - prepaid_refund
         expenses = c.execute(
             "SELECT COALESCE(SUM(amount),0) e FROM expenses WHERE shift_id=?",
@@ -4330,7 +4373,9 @@ class DB:
                 "payments_cash": _round(payments_cash),
                 "payments_other": _round(payments_other),
                 "prepaid_in": _round(prepaid_in),
+                "prepaid_in_other": _round(prepaid_in_other),
                 "prepaid_refund": _round(prepaid_refund),
+                "prepaid_refund_other": _round(prepaid_refund_other),
                 "credit_unpaid": _round(credit_unpaid),
                 "expenses": _round(float(expenses or 0)),
                 "expected_cash": expected,

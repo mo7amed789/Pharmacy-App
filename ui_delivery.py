@@ -513,6 +513,28 @@ class DeliveryTabsMixin:
         row_p.addStretch(1)
         lay.addLayout(row_p)
 
+        # v7.4: الفلوس اللي بتتقبض مقدماً بقت تعرف طريقتها، لأن الاسترداد
+        # بيرجع بنفس الطريقة. الكاش بيلمس الدرج، الكارت والمحفظة لأ.
+        row_pm = QHBoxLayout()
+        lbl_prepaid_method = CaptionLabel("طريقة قبض المقدم:")
+        row_pm.addWidget(lbl_prepaid_method)
+        cb_prepaid = ComboBox()
+        cb_prepaid.addItem("كاش (بيتحسب في الدرج)", userData="cash")
+        cb_prepaid.addItem("كارت (مش بيلمس الدرج)", userData="card")
+        cb_prepaid.addItem("محفظة إلكترونية (مش بتلمس الدرج)", userData="wallet")
+        cb_prepaid.setCurrentIndex(0)
+        row_pm.addWidget(cb_prepaid)
+        row_pm.addStretch(1)
+        lay.addLayout(row_pm)
+
+        def _sync_prepaid_method():
+            is_prepaid = (cb_pay.currentData() or "cod") == "prepaid"
+            lbl_prepaid_method.setVisible(is_prepaid)
+            cb_prepaid.setVisible(is_prepaid)
+
+        cb_pay.currentIndexChanged.connect(_sync_prepaid_method)
+        _sync_prepaid_method()
+
         def save():
             if not items:
                 self._dlv_err("الطلبية فاضية — ضيف صنف واحد على الأقل.")
@@ -531,6 +553,7 @@ class DeliveryTabsMixin:
                     area=fields["area"].text().strip(),
                     delivery_fee=fee,
                     payment_mode=cb_pay.currentData() or "cod",
+                    prepaid_method=cb_prepaid.currentData() or "cash",
                     entered_by=self.username)
             except (ValueError, Exception) as e:
                 self._dlv_err(str(e))

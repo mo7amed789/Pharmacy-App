@@ -263,7 +263,7 @@ def next_order_no(db, when=None):
 def create_order(db, items, customer_name="", phone="", address="", area="",
                  delivery_fee=0.0, payment_mode="cod", notes="",
                  entered_by="", customer_id=None, branch_id=None,
-                 shift_id=None, when=None):
+                 shift_id=None, when=None, prepaid_method="cash"):
     """بتعمل طلبية بحالة new. المخزون مش بيتحرك هنا خالص —
     البضاعة بتخرج من الرف وقت ما السواق ياخدها."""
     # v6.93: نفس بوابة الترخيص — طلبية دليفري جديدة بس. تعديل طلبية
@@ -282,15 +282,21 @@ def create_order(db, items, customer_name="", phone="", address="", area="",
         subtotal += float(it.get("line_total") or 0)
     total = subtotal + float(delivery_fee or 0)
     no = next_order_no(db, when)
+    # v7.4: الطلبية المدفوعة مقدماً بتحتفظ بطريقة القبض (كاش/كارت/محفظة)،
+    # لأن الاسترداد بيرجع بنفس الطريقة اللي الفلوس جت بيها.
+    prepaid_method = (prepaid_method or "cash").strip().lower()
+    if prepaid_method not in ("cash", "card", "wallet"):
+        prepaid_method = "cash"
     cur = db.conn.execute(
         """INSERT INTO delivery_orders
            (order_no, date, customer_id, customer_name, phone, address, area,
             status, entered_by, entered_at, delivery_fee, payment_mode,
-            subtotal, total, notes, branch_id, shift_id, created_at)
-           VALUES (?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?)""",
+            subtotal, total, notes, branch_id, shift_id, created_at,
+            prepaid_method)
+           VALUES (?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?,?)""",
         (no, when or _today(), customer_id, customer_name, phone, address, area,
          entered_by, _now(), float(delivery_fee or 0), payment_mode,
-         subtotal, total, notes, branch_id, shift_id, _now()))
+         subtotal, total, notes, branch_id, shift_id, _now(), prepaid_method))
     oid = cur.lastrowid
     for it in items:
         db.conn.execute(
@@ -307,13 +313,15 @@ def create_order(db, items, customer_name="", phone="", address="", area="",
     # مش وقت التسليم. الفاتورة بتتسجل وقت التسليم وبتفضل prepaid، فالدرج
     # بيشوف الإيصال مرة واحدة والإيراد بيشوف الفاتورة مرة واحدة.
     if (payment_mode or "cod") == "prepaid":
-        record_prepaid_receipt(db, oid, entered_by, shift_id, total, no)
+        record_prepaid_receipt(db, oid, entered_by, shift_id, total, no,
+                               method=prepaid_method)
     if hasattr(db, "audit"):
         db.audit(entered_by or "", "delivery_order_new", "%s total=%.2f" % (no, total))
     return oid
 
 
-def record_prepaid_receipt(db, order_id, user, shift_id, amount, order_no=""):
+def record_prepaid_receipt(db, order_id, user, shift_id, amount, order_no="",
+                           method="cash"):
     """v7.3: إيصال استلام لطلبية مدفوعة مقدماً — فلوس داخلة، مش بيع."""
     try:
         amount = float(amount or 0)
@@ -327,11 +335,15 @@ def record_prepaid_receipt(db, order_id, user, shift_id, amount, order_no=""):
             shift_id = sh["id"] if isinstance(sh, dict) else sh
         except Exception:
             shift_id = None
+    method = (method or "cash").strip().lower()
+    if method not in ("cash", "card", "wallet"):
+        method = "cash"
     cur = db.conn.execute(
         """INSERT INTO prepaid_receipts
-           (order_id, order_no, shift_id, kind, amount, method, user, created_at)
-           VALUES (?,?,?,'in',?,'cash',?,?)""",
-        (order_id, order_no or "", shift_id, amount, user or "", _now()))
+           (order_id, order_no, shift_id, kind, amount, method, user, created_at,
+            note)
+           VALUES (?,?,?,'in',?,?,?,?,'')""",
+        (order_id, order_no or "", shift_id, amount, method, user or "", _now()))
     db.conn.commit()
     if hasattr(db, "audit"):
         db.audit(user or "", "prepaid_receipt",
@@ -340,22 +352,57 @@ def record_prepaid_receipt(db, order_id, user, shift_id, amount, order_no=""):
 
 
 def refund_prepaid_receipt(db, order_id, user, shift_id=None, reason=""):
-    """v7.3: مرتجع طلبية مدفوعة مقدماً لسه ما اتسلّمتش — الفلوس بتخرج
-    من وردية الإلغاء، فدرج الوردية دي بينقص بقيمتها."""
+    """v7.3/v7.4: مرتجع طلبية مدفوعة مقدماً لسه ما اتسلّمتش.
+
+    الفلوس بترجع بنفس الطريقة اللي اتقبضت بيها:
+      • كاش: بتخرج من درج وردية الإلغاء (عجز حقيقي، مسجّل، مش مشطوب).
+      • كارت/محفظة: الدرج ما بيتلمسش خالص.
+    ولو الإيصال الأصلي مش موجود (طلبية قديمة)، بنفترض كاش ونكتبها في
+    ملاحظة الإيصال إن ده احتياطي.
+    """
     o = get_order(db, order_id)
     if not o or (o.get("payment_mode") or "cod") != "prepaid":
         return None
     if o.get("sale_id"):
         return None                      # اتسلّمت: المرتجع بيمشي على الفاتورة
-    paid = db.conn.execute(
-        "SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE -amount END),0) s"
-        " FROM prepaid_receipts WHERE order_id=?", (order_id,)).fetchone()["s"]
+    rows = db.conn.execute(
+        "SELECT * FROM prepaid_receipts WHERE order_id=? ORDER BY id",
+        (order_id,)).fetchall()
+    paid = 0.0
+    original = None
+    for r in rows:
+        if (r["kind"] or "in") == "in":
+            paid += float(r["amount"] or 0)
+            if original is None:
+                original = r
+        else:
+            paid -= float(r["amount"] or 0)
     already = db.conn.execute(
         "SELECT COALESCE(SUM(amount),0) s FROM prepaid_receipts"
         " WHERE order_id=? AND kind='refund'", (order_id,)).fetchone()["s"]
+    if original is None and not rows:
+        # مفيش إيصال أصلي خالص (طلبية قديمة): بنرد قيمة الطلبية كاش
+        # ونكتب في الملاحظة إنه احتياطي — مش بنسيب الفلوس معلّقة.
+        paid = float(o.get("total") or 0)
     left = round(float(paid or 0) - float(already or 0), 2)
     if left <= 0:
         return None
+    if original is not None:
+        method = (original["method"] or "cash").strip().lower()
+        if method not in ("cash", "card", "wallet"):
+            method = "cash"
+        orig_shift = original["shift_id"]
+        note = reason or ""
+        if (orig_shift is not None and shift_id is not None
+                and int(orig_shift) != int(shift_id)):
+            note = ((note + " — ") if note else "") + (
+                "الإيصال الأصلي اتقبض في وردية %s" % orig_shift)
+    else:
+        method = (o.get("prepaid_method") or "cash").strip().lower()
+        if method not in ("cash", "card", "wallet"):
+            method = "cash"
+        note = ((reason + " — ") if reason else "") + (
+            "مفيش إيصال أصلي — اترد بالطريقة المسجلة على الطلبية")
     if not shift_id:
         try:
             sh = db.open_shift_for(user or "") or db.active_shift_id()
@@ -364,14 +411,16 @@ def refund_prepaid_receipt(db, order_id, user, shift_id=None, reason=""):
             shift_id = None
     cur = db.conn.execute(
         """INSERT INTO prepaid_receipts
-           (order_id, order_no, shift_id, kind, amount, method, user, created_at)
-           VALUES (?,?,?,'refund',?,'cash',?,?)""",
-        (order_id, o.get("order_no") or "", shift_id, left, user or "", _now()))
+           (order_id, order_no, shift_id, kind, amount, method, user, created_at,
+            note)
+           VALUES (?,?,?,'refund',?,?,?,?,?)""",
+        (order_id, o.get("order_no") or "", shift_id, left, method,
+         user or "", _now(), note))
     db.conn.commit()
     if hasattr(db, "audit"):
         db.audit(user or "", "prepaid_refund",
-                 "%s out %.2f shift=%s %s" % (o.get("order_no") or order_id, left,
-                                               shift_id, reason or ""))
+                 "%s out %.2f (%s) shift=%s %s" % (
+                     o.get("order_no") or order_id, left, method, shift_id, note))
     return cur.lastrowid
 
 
