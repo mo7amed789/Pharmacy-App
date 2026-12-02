@@ -51,6 +51,7 @@ from app_helpers import BASE, ar_date, ar_datetime, money, qr_url_with_pin
 from database import DB
 import ui_dialogs as messagebox
 import ui_theme
+import ui_failures
 
 try:
     import mobile_server
@@ -385,26 +386,32 @@ class SystemTabsMixin:
                 box.blockSignals(False)
         self._refresh_pin_labels()
 
-    def mobile_refresh(self):
+    def _mobile_refresh_body(self):
         if not hasattr(self, "tree_mobile"):
             return
+        self.mobile_rows = self.db.pending_phone_invoices()
+        if not self.mobile_rows:
+            ui_theme.set_table_rows(self.tree_mobile, [("لا توجد فواتير بانتظار الطباعة", "—", "—", "—", "—", "—")])
+        else:
+            ui_theme.set_table_rows(
+                self.tree_mobile,
+                [
+                    (s["invoice_no"], ar_date(s["date"]), s["cashier"], s.get("customer_name", "") or "عميل نقدي", money(s["total"]), s["payment_method"])
+                    for s in self.mobile_rows
+                ],
+            )
+        self._mobile_update_labels()
+        self._update_pin_notices()
+        self._update_unassigned_stock()
+
+    def mobile_refresh(self, *args, **kwargs):
+        """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره
+        بيتسجل في error.log وبيظهر بكود على الشاشة، والشاشة بتفضل شغالة بآخر
+        قيم صح. قبل كده كان `except Exception: pass` بيغطي نص الجسم بس."""
         try:
-            self.mobile_rows = self.db.pending_phone_invoices()
-            if not self.mobile_rows:
-                ui_theme.set_table_rows(self.tree_mobile, [("لا توجد فواتير بانتظار الطباعة", "—", "—", "—", "—", "—")])
-            else:
-                ui_theme.set_table_rows(
-                    self.tree_mobile,
-                    [
-                        (s["invoice_no"], ar_date(s["date"]), s["cashier"], s.get("customer_name", "") or "عميل نقدي", money(s["total"]), s["payment_method"])
-                        for s in self.mobile_rows
-                    ],
-                )
-            self._mobile_update_labels()
-            self._update_pin_notices()
-            self._update_unassigned_stock()
-        except Exception:
-            pass
+            return self._mobile_refresh_body(*args, **kwargs)
+        except Exception as exc:
+            return ui_failures.screen_failed(self, exc, "ui_tabs_system.mobile_refresh", caption="lbl_live_update")
 
     def _update_unassigned_stock(self):
         """v7.25: سطر واحد للمدير بعدد الأصناف اللي مش متعيّنة لفرع."""
