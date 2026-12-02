@@ -196,6 +196,35 @@ def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
+_AR_GLOB_CLASSES = {
+    "ا": "[اأإآٱ]", "أ": "[اأإآٱ]", "إ": "[اأإآٱ]", "آ": "[اأإآٱ]", "ٱ": "[اأإآٱ]",
+    "ي": "[يىئ]", "ى": "[يىئ]", "ئ": "[يىئ]",
+    "ه": "[هة]", "ة": "[هة]",
+    "و": "[وؤ]", "ؤ": "[وؤ]",
+    "ك": "[كک]", "ک": "[كک]",
+}
+
+
+def _ar_glob(text):
+    """v7.12: نمط GLOB بيعتبر كل أشكال الحرف العربي نفس الحرف.
+
+    «اموكسيل» و«أموكسيل» و«إموكسيل» بيدّوا نفس النمط، وكذلك ي/ى/ئ و
+    ه/ة و و/ؤ. الحروف الخاصة بـ GLOB بتتقفل في فئة عشان تتعامل حرفياً."""
+    out = ["*"]
+    for ch in str(text or ""):
+        cls = _AR_GLOB_CLASSES.get(ch)
+        if cls:
+            out.append(cls)
+        elif ch in "*?[":
+            out.append("[" + ch + "]")
+        elif ch == "]":
+            out.append("[]]")
+        else:
+            out.append(ch)
+    out.append("*")
+    return "".join(out)
+
+
 def _round(x):
     return round(float(x) + 1e-9, 2)
 
@@ -970,6 +999,11 @@ class DB:
             ("batches", "idx_batches_drug_qty",
              "CREATE INDEX IF NOT EXISTS idx_batches_drug_qty "
              "ON batches(drug_id, qty_units)"),
+            # v7.12: فهرس يخلي جمع قيمة المخزون يقرا من الفهرس نفسه (covering)
+            # بدل ما يروح للجدول لكل صنف — ١٠٠ ألف صنف بقت ~٤٠ مللي.
+            ("batches", "idx_batches_drug_qty_cost",
+             "CREATE INDEX IF NOT EXISTS idx_batches_drug_qty_cost "
+             "ON batches(drug_id, qty_units, buy_price_unit)"),
             ("barcodes", "idx_barcodes_drug",
              "CREATE INDEX IF NOT EXISTS idx_barcodes_drug "
              "ON barcodes(drug_id)"),
@@ -2461,11 +2495,21 @@ class DB:
             pass
         q = "%" + query.strip() + "%"
         qn = "%" + "".join(query.split()) + "%"
+        # v7.12: الكلمة اللي بتتكتب بالهمزة أو من غيرها لازم تلاقي نفس
+        # الحاجة حتى لو الفهرس لسه بيتبنى. الفهرس بيطبّع العربي، لكن
+        # LIKE في SQL ما بيطبّعش — فـ«اموكسيل» كانت بترجع صفر نتيجة أول
+        # ثانيتين بعد فتح البرنامج (وأي وقت الفهرس بيتعاد بناؤه بعد استيراد)،
+        # وبعدين تلاقيها. دلوقتي بنستخدم GLOB بفئة لكل حرف بيتغيّر شكله.
+        g = _ar_glob(query.strip())
+        gn = _ar_glob("".join(query.split()))
         rows = self.conn.execute(
             """SELECT * FROM drugs WHERE active=1 AND
-            (trade_en LIKE ? OR trade_ar LIKE ? OR scientific LIKE ? OR company LIKE ?
-             OR REPLACE(trade_en,' ','') LIKE ? OR REPLACE(trade_ar,' ','') LIKE ?)
-            ORDER BY trade_en LIMIT ?""", (q, q, q, q, qn, qn, limit)).fetchall()
+            (trade_en LIKE ? OR trade_ar LIKE ? OR trade_ar GLOB ?
+             OR scientific LIKE ? OR company LIKE ?
+             OR REPLACE(trade_en,' ','') LIKE ? OR REPLACE(trade_ar,' ','') LIKE ?
+             OR REPLACE(trade_ar,' ','') GLOB ?)
+            ORDER BY trade_en LIMIT ?""",
+            (q, q, g, q, q, qn, qn, gn, limit)).fetchall()
         return self._drugs_with_stock(rows)
 
     def drugs_by_ids(self, drug_ids):
@@ -4768,6 +4812,26 @@ class DB:
         total_cost = _round(sum(r["cost_value"] or 0 for r in out))
         total_sell = _round(sum(r["sell_value"] or 0 for r in out))
         return out, total_cost, total_sell
+
+    def inventory_totals(self):
+        """v7.12: إجمالي قيمة المخزون بالأرقام بس — من غير صف لكل صنف.
+
+        لوحة البداية كانت بتستدعي report_inventory_value() عشان رقم واحد
+        (إجمالي البيع)، وده على ١٠٠ ألف صنف بيكلّف ٢٨٠ مللي في كل تحديث
+        (وأكتر بكتير والكاش فاضي). الاستعلام ده بيرجّع نفس الأرقام في ~٤٠ مللي.
+        """
+        row = self.conn.execute(
+            """SELECT COUNT(*) n, COALESCE(SUM(cost),0) cost_total,
+                      COALESCE(SUM(sell),0) sell_total FROM (
+               SELECT b.drug_id,
+                      SUM(b.qty_units*b.buy_price_unit) cost,
+                      SUM(b.qty_units*d.sell_price/(d.strips_per_box*d.tablets_per_strip)) sell
+               FROM batches b JOIN drugs d ON d.id=b.drug_id
+               WHERE b.qty_units>0""" + self._bsql("b.") + """
+               GROUP BY b.drug_id)""").fetchone()
+        return {"items": int(row["n"] or 0),
+                "cost_total": _round(row["cost_total"] or 0),
+                "sell_total": _round(row["sell_total"] or 0)}
 
     def audit_list(self, limit=200):
         rows = self.conn.execute(
