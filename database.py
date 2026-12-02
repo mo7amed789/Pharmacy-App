@@ -1442,6 +1442,55 @@ class DB:
             rows.append(d)
         return rows
 
+    # ---------- v7.25: المخزون غير المعيّن لفرع ----------
+    def unassigned_stock_count(self):
+        """عدد الأصناف اللي ليها مخزون فعلي ومش متعيّنة لفرع.
+
+        قراءة فقط. الأصناف دي مابتفضلش ظاهرة للكاشير المحصور في فرع،
+        فالرقم ده هو اللي بيتقال للمدير في شريط الحالة.
+        """
+        try:
+            row = self.conn.execute(
+                "SELECT COUNT(DISTINCT drug_id) AS c FROM batches"
+                " WHERE branch_id IS NULL AND qty_units > 0").fetchone()
+            return int(row["c"] or 0)
+        except Exception:
+            return 0
+
+    def adopt_unassigned_stock(self, actor, branch_id):
+        """ينقل المخزون غير المعيّن لفرع واحد — بضغطة المدير بس.
+
+        مابيلمسش أي صف متعيّن لفرع بالفعل، ومابيلمسش المبيعات ولا المصاريف.
+        بيرجع عدد الأصناف اللي اتنقلت (صفر لو مفيش حاجة). مفيش أي تنفيذ
+        تلقائي: الدالة دي بتتنادى من زرار المدير بس.
+        """
+        self._require_admin(actor)
+        try:
+            branch_id = int(branch_id)
+        except (TypeError, ValueError):
+            raise ValueError("اختر الفرع أولاً")
+        br = self.conn.execute("SELECT id, name FROM branches WHERE id=?", (branch_id,)).fetchone()
+        if not br:
+            raise ValueError("الفرع غير موجود")
+        drugs = [r["drug_id"] for r in self.conn.execute(
+            "SELECT DISTINCT drug_id FROM batches WHERE branch_id IS NULL AND qty_units > 0").fetchall()]
+        if not drugs:
+            return 0
+        batch_ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM batches WHERE branch_id IS NULL").fetchall()]
+        self.conn.execute("UPDATE batches SET branch_id=? WHERE branch_id IS NULL", (branch_id,))
+        if batch_ids:
+            q = "UPDATE stock_movements SET branch_id=? WHERE branch_id IS NULL AND batch_id IN (%s)" % (
+                ",".join("?" * len(batch_ids)))
+            self.conn.execute(q, [branch_id] + batch_ids)
+        self._audit_row(actor, "adopt_unassigned_stock",
+                        "drugs=%d branch=%s" % (len(drugs), br["name"]),
+                        entity="branch", entity_id=branch_id,
+                        after={"drugs": len(drugs), "branch_id": branch_id, "branch_name": br["name"]},
+                        branch_id=branch_id)
+        self.conn.commit()
+        return len(drugs)
+
     def _migrate_v6_3(self):
         """v6.3 — additive only, safe on an existing pharmacy.db:
         drugs.discount_type ('none'|'percent'|'amount') +
