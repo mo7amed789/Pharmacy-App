@@ -1442,6 +1442,58 @@ class DB:
             rows.append(d)
         return rows
 
+    # ---------- v7.28: ملخّص فترة الحضور لكل موظف ----------
+    def attendance_totals(self, actor, date_from, date_to, username=None):
+        """ملخّص فترة الحضور: صف لكل موظف + إجمالي الفترة.
+
+        قراءة فقط، ومابيغيّرش أي سجل حضور. نفس فلترة attendance_report
+        بالظبط: الصفوف اللي وقت حضورها جوه الفترة. الوردية اللي بتعدّي
+        نص الليل بتتحسب كلها على يوم حضورها، مش مقصوصة على الفترة —
+        عشان مجموع الساعات يطابق اللي الشاشة بتعرضه صف صف.
+        """
+        rows = self.attendance_report(actor, date_from, date_to, username)
+        people = {}
+        for r in rows:
+            name = r.get("username") or ""
+            p = people.setdefault(name, {
+                "username": name,
+                "full_name": r.get("full_name") or name,
+                "branches": [],
+                "days": set(),
+                "hours": 0.0,
+                "open": 0,
+                "rows": 0,
+            })
+            if r.get("branch_name") and r["branch_name"] not in p["branches"]:
+                p["branches"].append(r["branch_name"])
+            day = (r.get("check_in") or "")[:10]
+            if day:
+                p["days"].add(day)
+            p["rows"] += 1
+            if r.get("hours") is None:
+                p["open"] += 1
+            else:
+                p["hours"] = round(p["hours"] + float(r["hours"]), 2)
+        out = []
+        for p in people.values():
+            out.append({
+                "username": p["username"],
+                "full_name": p["full_name"],
+                "branches": p["branches"],
+                "days": len(p["days"]),
+                "hours": round(p["hours"], 2),
+                "open": p["open"],
+                "rows": p["rows"],
+            })
+        out.sort(key=lambda x: (-x["hours"], x["full_name"] or x["username"]))
+        return {
+            "rows": out,
+            "total_hours": round(sum(x["hours"] for x in out), 2),
+            "total_days": sum(x["days"] for x in out),
+            "open": sum(x["open"] for x in out),
+            "people": len(out),
+        }
+
     # ---------- v7.25: المخزون غير المعيّن لفرع ----------
     def unassigned_stock_count(self):
         """عدد الأصناف اللي ليها مخزون فعلي ومش متعيّنة لفرع.
