@@ -30,6 +30,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
+import time
 import threading
 from datetime import date, datetime, timedelta
 
@@ -638,6 +639,7 @@ class DB:
         self._migrate_v7_3()
         self._migrate_v7_4()
         self._migrate_v7_18()
+        self._migrate_v7_20()
         self._prune_audit_log()
         self.seed_if_empty()
         with DB._INIT_LOCK:
@@ -1589,6 +1591,25 @@ class DB:
                     "ALTER TABLE customer_payments ADD COLUMN method TEXT DEFAULT 'cash'")
         self.conn.commit()
 
+    def _migrate_v7_20(self):
+        """v7.20: قفل الحساب بعد محاولات دخول خاطئة (Finding 4).
+
+        القفل القديم كان لكل IP وفي الذاكرة: بيتبدأ من جديد مع كل إعادة
+        تشغيل، وبيتلف على أي جهاز على الشبكة. القفل هنا لكل حساب، ومكتوب
+        في قاعدة البيانات، فبيفضل بعد إعادة التشغيل.
+
+        جدول جديد بس — مفيش أي تغيير في أي جدول موجود."""
+        try:
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS login_lockouts (
+                username TEXT PRIMARY KEY,
+                fails INTEGER DEFAULT 0,
+                locked_until REAL DEFAULT 0,
+                updated_at TEXT DEFAULT ''
+            )""")
+            self.conn.commit()
+        except Exception:
+            pass
+
     def _migrate_v7_18(self):
         """v7.18: سلسلة هاش لسجل النشاط (Finding 16).
 
@@ -2377,6 +2398,64 @@ class DB:
                 for r in rows:
                     w.writerow([r[k] for k in r.keys()])
         return len(rows)
+
+    # ---------- v7.20: قفل الحساب (Finding 4) ----------
+    LOGIN_MAX_FAILS = 5
+    LOGIN_LOCK_SECONDS = 300
+
+    def login_locked(self, username):
+        """(مقفول؟, الثواني الباقية). القفل لكل حساب ومكتوب في القاعدة."""
+        name = (username or "").strip()
+        if not name:
+            return False, 0
+        try:
+            row = self.conn.execute(
+                "SELECT fails, locked_until FROM login_lockouts WHERE username=?",
+                (name,)).fetchone()
+        except Exception:
+            return False, 0
+        if not row:
+            return False, 0
+        left = float(row["locked_until"] or 0) - time.time()
+        if left > 0:
+            return True, int(left) + 1
+        return False, 0
+
+    def note_login_failure(self, username):
+        """يحسب محاولة فاشلة، ويقفل الحساب بعد الحد. بيرجّع (مقفول؟, ثواني)."""
+        name = (username or "").strip()
+        if not name:
+            return False, 0
+        try:
+            row = self.conn.execute(
+                "SELECT fails, locked_until FROM login_lockouts WHERE username=?",
+                (name,)).fetchone()
+            fails = (int(row["fails"] or 0) if row else 0) + 1
+            locked_until = 0.0
+            if fails >= self.LOGIN_MAX_FAILS:
+                locked_until = time.time() + self.LOGIN_LOCK_SECONDS
+                fails = 0
+            self.conn.execute(
+                "INSERT INTO login_lockouts (username, fails, locked_until, updated_at)"
+                " VALUES (?,?,?,?) ON CONFLICT(username) DO UPDATE SET"
+                " fails=excluded.fails, locked_until=excluded.locked_until,"
+                " updated_at=excluded.updated_at",
+                (name, fails, locked_until, _now()))
+            self.conn.commit()
+            return (locked_until > 0), (self.LOGIN_LOCK_SECONDS if locked_until else 0)
+        except Exception:
+            return False, 0
+
+    def clear_login_failures(self, username):
+        """دخول ناجح = صفر محاولات. مش بيرفع قفل شغّال."""
+        name = (username or "").strip()
+        try:
+            self.conn.execute(
+                "DELETE FROM login_lockouts WHERE username=? AND locked_until<?",
+                (name, time.time()))
+            self.conn.commit()
+        except Exception:
+            pass
 
     def authenticate(self, username, password):
         row = self.conn.execute(
