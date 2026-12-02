@@ -372,6 +372,23 @@ def labels_thermal(items, width=42, pharmacy="صيدلية المؤسسة", show
     return out
 
 
+# ---------------------------------------------------------------- v7.09 ----
+# v7.02 قررت إن البرنامج ما يقولش «طُبعت» وهو مش متأكد: اللي إحنا متأكدين
+# منه إن الملف اتبعت للطابعة. الرسايل دي بتتقال في كل مسارات الطباعة
+# (HTML وA4) عشان الكاشير ياخد جملة واحدة صادقة في كل مرة.
+PRINT_CANCELLED_MESSAGE = "أُلغيت الطباعة — مفيش حاجة اتبعتت للطابعة"
+
+
+def print_sent_message(title):
+    """جملة النجاح: اتبعتت للطباعة + تذكير إنه يراجع الطابعة."""
+    return "اتبعتت للطباعة: %s — راجع الطابعة قبل ما تسلّم" % title
+
+
+def print_failed_message(exc):
+    """جملة الفشل: مفيش حاجة اتطبعت، ويقدر يجرّب تاني."""
+    return "تعذرت الطباعة: %s — مفيش حاجة اتطبعت، جرّب تاني" % exc
+
+
 def print_html(parent, title, doc_html, resources=None):
     """يطبع HTML جاهز عبر حوار الطباعة (نفس مسار print_a4).
 
@@ -389,7 +406,7 @@ def print_html(parent, title, doc_html, resources=None):
         dlg = QPrintDialog(printer, parent)
         dlg.setWindowTitle("طباعة %s" % title)
         if not dlg.exec():
-            return False, "أُلغيت الطباعة"
+            return False, PRINT_CANCELLED_MESSAGE
         doc = QTextDocument()
         for name, png in (resources or {}).items():
             if not png:
@@ -399,9 +416,9 @@ def print_html(parent, title, doc_html, resources=None):
                 doc.addResource(QTextDocument.ImageResource, QUrl(name), img)
         doc.setHtml(doc_html)
         doc.print_(printer)
-        return True, "طُبعت %s" % title
+        return True, print_sent_message(title)
     except Exception as e:
-        return False, "تعذرت الطباعة: %s" % e
+        return False, print_failed_message(e)
 
 
 def print_a4(parent, title, header, rows, totals=None, subtitle="", pharmacy="صيدلية المؤسسة"):
@@ -417,10 +434,10 @@ def print_a4(parent, title, header, rows, totals=None, subtitle="", pharmacy="ص
         dlg = QPrintDialog(printer, parent)
         dlg.setWindowTitle("طباعة %s" % title)
         if not dlg.exec():
-            return False, "أُلغيت الطباعة"
+            return False, PRINT_CANCELLED_MESSAGE
         doc = QTextDocument()
         doc.setHtml(a4_html(title, header, rows, totals, subtitle, pharmacy))
         doc.print_(printer)
-        return True, "طُبعت %s" % title
+        return True, print_sent_message(title)
     except Exception as e:
-        return False, "تعذرت الطباعة: %s" % e
+        return False, print_failed_message(e)
