@@ -4610,6 +4610,76 @@ class DB:
             "SELECT username, joined_at FROM shift_members WHERE shift_id=? ORDER BY joined_at",
             (shift_id,)).fetchall()]
 
+    def shift_roster(self, shift_id):
+        """v7.24: مين في الوردية دي، وكل واحد قعد كام ساعة فيها.
+
+        بتحسب من سجلات الحضور اللي بتتقاطع مع وقت الوردية (من الفتح لحد
+        الإغلاق أو لحد دلوقتي)، ومقطوعة على حدود الوردية. عضو من غير حضور
+        مسجّل بيظهر بالساعات None مش بصفر. قراءة فقط.
+        """
+        try:
+            sh = self.conn.execute("SELECT * FROM shifts WHERE id=?", (int(shift_id),)).fetchone()
+        except (TypeError, ValueError):
+            return []
+        if not sh:
+            return []
+        keys = sh.keys()
+        lo_txt = sh["opened_at"] or ""
+        hi_txt = (sh["closed_at"] if "closed_at" in keys else "") or _now()
+        try:
+            lo = datetime.fromisoformat(lo_txt)
+        except (ValueError, TypeError):
+            return []
+        try:
+            hi = datetime.fromisoformat(hi_txt)
+        except (ValueError, TypeError):
+            hi = datetime.now()
+        if hi < lo:
+            hi = lo
+        out = []
+        for m in self.conn.execute(
+                "SELECT username, joined_at FROM shift_members WHERE shift_id=? ORDER BY joined_at, username",
+                (sh["id"],)).fetchall():
+            user = self.conn.execute(
+                "SELECT COALESCE(full_name,'') AS full_name, COALESCE(role,'') AS role"
+                " FROM users WHERE username=?", (m["username"],)).fetchone()
+            total = 0.0
+            seen = False
+            first_in = ""
+            last_out = ""
+            for a in self.conn.execute(
+                    "SELECT check_in, check_out FROM attendance WHERE username=? ORDER BY check_in",
+                    (m["username"],)).fetchall():
+                try:
+                    a_in = datetime.fromisoformat(a["check_in"])
+                except (ValueError, TypeError):
+                    continue
+                a_out = hi
+                if a["check_out"]:
+                    try:
+                        a_out = datetime.fromisoformat(a["check_out"])
+                    except (ValueError, TypeError):
+                        a_out = hi
+                start = max(a_in, lo)
+                end = min(a_out, hi)
+                if end <= start:
+                    continue
+                seen = True
+                total += (end - start).total_seconds() / 3600.0
+                if not first_in:
+                    first_in = start.isoformat(timespec="seconds")
+                last_out = end.isoformat(timespec="seconds")
+            out.append({
+                "username": m["username"],
+                "full_name": (user["full_name"] if user else "") or m["username"],
+                "role": (user["role"] if user else ""),
+                "joined_at": m["joined_at"],
+                "check_in": first_in,
+                "check_out": last_out if (sh["closed_at"] if "closed_at" in keys else "") else "",
+                "hours": round(total, 2) if seen else None,
+            })
+        return out
+
     def active_shift_id(self):
         """STEP2 (2A): id of the currently open shift, if any — the
         most recently opened one, whatever cashier opened it (the
