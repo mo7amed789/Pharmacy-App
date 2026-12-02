@@ -114,7 +114,7 @@ class SystemTabsMixin:
             hbtns.addWidget(b)
         hbtns.addStretch(1)
         hl.addLayout(hbtns)
-        hl.addWidget(CaptionLabel("١ - شغّل الهوت سبوت    ٢ - اتصل به من الموبايل    ٣ - افتح الرابط    ٤ - أدخل PIN."))
+        hl.addWidget(CaptionLabel("١ - شغّل الهوت سبوت    ٢ - اتصل به من الموبايل    ٣ - افتح الرابط    ٤ - سجّل دخول بحساب الموظف."))
         tab.addWidget(hcard)
 
         # Server Status & PIN Card
@@ -144,6 +144,14 @@ class SystemTabsMixin:
 
         self.lbl_live_update = CaptionLabel("متصل — آخر تحديث: —")
         sl.addWidget(self.lbl_live_update)
+
+        # v7.20: حالة الدخول على الشاشة — الحقيقة مكتوبة، مش مخفية.
+        self.lbl_pin_notice = CaptionLabel("")
+        self.lbl_pin_notice.setWordWrap(True)
+        sl.addWidget(self.lbl_pin_notice)
+        self.lbl_net_notice = CaptionLabel("")
+        self.lbl_net_notice.setWordWrap(True)
+        sl.addWidget(self.lbl_net_notice)
 
         sbtns = QHBoxLayout()
         self.btn_mobile_start = PrimaryPushButton("تشغيل السيرفر")
@@ -252,7 +260,7 @@ class SystemTabsMixin:
 
         if self.is_admin:
             self.chk_shared_pin = CheckBox("السماح بـ PIN المشترك القديم (بلا اسم موظف). أوقفه بعد تجهيز حسابات الموظفين")
-            self.chk_shared_pin.setChecked(self.db.get_setting("mobile_shared_pin_enabled", "1") == "1")
+            self.chk_shared_pin.setChecked(self.db.get_setting("mobile_shared_pin_enabled", "0") == "1")
 
             def set_shared_mobile():
                 val = self.chk_shared_pin.isChecked()
@@ -387,6 +395,40 @@ class SystemTabsMixin:
                     ],
                 )
             self._mobile_update_labels()
+            self._update_pin_notices()
+        except Exception:
+            pass
+
+    def _update_pin_notices(self):
+        """v7.20: حالة الـ PIN المشترك + حقيقة الشبكة غير المشفّرة.
+
+        مفيش بلوك ومفيش ناج — سطر واحد ثابت على الشاشة بيقول الحقيقة،
+        والسطر التاني بيظهر بس لو الـ PIN لسه شغّال وفيه HTTPS متاح.
+        """
+        try:
+            enabled = self.db.get_setting("mobile_shared_pin_enabled", "0") == "1"
+        except Exception:
+            enabled = False
+        try:
+            if enabled:
+                self.lbl_pin_notice.setText(
+                    "الـ PIN المشترك لسه شغّال — كل موظف محتاج حساب باسمه من شاشة المستخدمين.")
+                self.lbl_pin_notice.setStyleSheet(f"color: {self.pal['warning']};")
+            else:
+                self.lbl_pin_notice.setText(
+                    "الـ PIN المشترك اتقفل — كل موظف محتاج حساب باسمه من شاشة المستخدمين.")
+                self.lbl_pin_notice.setStyleSheet(f"color: {self.pal['success']};")
+        except Exception:
+            pass
+        try:
+            https_url = self._https_url()
+            if enabled and https_url:
+                self.lbl_net_notice.setText(
+                    "على شبكة الهوت سبوت الـ PIN وكلمات المرور بتمشي غير مشفّرة على بورت 8080 — الرابط المشفّر: %s"
+                    % https_url)
+                self.lbl_net_notice.setStyleSheet(f"color: {self.pal['warning']};")
+            else:
+                self.lbl_net_notice.setText("")
         except Exception:
             pass
 
@@ -1622,19 +1664,29 @@ class SystemTabsMixin:
         win.exec()
 
     def add_user_dialog(self):
+        """v7.20: حساب موظف في تلات خطوات — اسم، كلمة مرور، دور.
+
+        الاسم اللي بيتكتب هو نفسه اسم الدخول وبيظهر على الفاتورة والطلبات،
+        فمفيش حقل اسم تاني. الفرع بيتاخد من حساب المدير اللي بيعمل الحساب،
+        فمفيش اختيار فرع. أقل حاجة ممكنة على المدير.
+        """
         win = QDialog(self)
-        win.setWindowTitle("مستخدم جديد")
+        win.setWindowTitle("موظف جديد")
         win.setLayoutDirection(Qt.RightToLeft)
         win.setStyleSheet(ui_theme.window_qss())
         lay = QVBoxLayout(win)
         lay.setContentsMargins(18, 14, 18, 14)
         lay.setSpacing(8)
-        ents = {}
-        for key, lbl in [("username", "اسم المستخدم"), ("password", "كلمة المرور"), ("full", "الاسم الكامل")]:
-            lay.addWidget(CaptionLabel(lbl))
-            e = PasswordLineEdit() if key == "password" else LineEdit()
-            lay.addWidget(e)
-            ents[key] = e
+
+        lay.addWidget(StrongBodyLabel("حساب موظف جديد"))
+        lay.addWidget(CaptionLabel("الاسم هو نفسه اسم الدخول، وبيظهر على كل فاتورة يعملها."))
+        e_name = LineEdit()
+        e_name.setPlaceholderText("مثال: أحمد أو ahmed")
+        lay.addWidget(e_name)
+
+        lay.addWidget(CaptionLabel("كلمة المرور — 8 أحرف على الأقل"))
+        e_pass = PasswordLineEdit()
+        lay.addWidget(e_pass)
 
         lay.addWidget(CaptionLabel("الدور:"))
         role_state = {"role": "cashier"}
@@ -1650,29 +1702,34 @@ class SystemTabsMixin:
         rrow.addStretch(1)
         lay.addLayout(rrow)
 
-        lay.addWidget(CaptionLabel("الفرع:"))
-        _branches = self.db.list_branches(active_only=True)
-        cb_branch = ComboBox()
-        cb_branch.addItems(["— بدون فرع —"] + [b["name"] for b in _branches])
-        lay.addWidget(cb_branch)
-
         def save():
-            if not ents["username"].text().strip() or len(ents["password"].text()) < 8:
-                messagebox.showerror("خطأ", "أدخل اسم مستخدم وكلمة مرور 8 أحرف على الأقل", parent=win)
+            name = e_name.text().strip()
+            password = e_pass.text()
+            if not name:
+                messagebox.showerror("خطأ", "اكتب اسم الموظف", parent=win)
+                return
+            if len(password) < 8:
+                messagebox.showerror("خطأ", "كلمة المرور 8 أحرف على الأقل", parent=win)
                 return
             try:
-                bid = _branches[cb_branch.currentIndex() - 1]["id"] if cb_branch.currentIndex() > 0 else None
-                self.db.create_user(ents["username"].text().strip(), ents["password"].text(), role_state["role"], ents["full"].text().strip(), bid)
+                bid = self.db.user_branch_id(self.username)
+            except Exception:
+                bid = None
+            try:
+                self.db.create_user(name, password, role_state["role"], name, bid)
             except Exception as e:
-                messagebox.showerror("خطأ", "اسم المستخدم موجود بالفعل: %s" % e, parent=win)
+                messagebox.showerror("خطأ", "مش عارف أضيف الحساب: %s" % e, parent=win)
                 return
             win.accept()
-            messagebox.showinfo("تم", "تمت إضافة المستخدم", parent=self)
+            messagebox.showinfo(
+                "تم",
+                "تم إنشاء حساب %s.\nادخل بيه من الموبايل بنفس اسم الدخول وكلمة المرور." % name,
+                parent=self)
 
         b = PrimaryPushButton("حفظ")
         b.clicked.connect(save)
         lay.addWidget(b)
-        ui_theme.fit_dialog_widget(win, 400, 380)
+        ui_theme.fit_dialog_widget(win, 420, 360)
         win.exec()
 
     # ------------------------------------------------ v6.67 نسخة مشفّرة يومية

@@ -633,6 +633,15 @@ def internal_error_payload(exc, method=""):
         payload["code"] = code
     return payload
 
+# v7.20: هل HTTPS شغّال فعلاً على الجهاز ده؟ PIN المشترك بيترفض على
+# اتصال غير مشفّر بس لما يكون فيه باب مشفّر متاح — عشان مفيش موبايل يتقفل.
+_HTTPS_ACTIVE = {"on": False}
+
+
+def https_available():
+    return bool(_HTTPS_ACTIVE.get("on"))
+
+
 class MobileServer:
     """Start/stop wrapper so the desktop app can run the server in a
     background daemon thread. Safe to call start() twice.
@@ -779,10 +788,12 @@ class MobileServer:
                 self.https_thread = threading.Thread(
                     target=self.https_httpd.serve_forever, daemon=True)
                 self.https_thread.start()
+                _HTTPS_ACTIVE["on"] = True
         except Exception as e:
             self.https_error = "تعذر تشغيل HTTPS على المنفذ %d: %s" % (self.https_port, e)
             self.https_httpd = None
             self.https_thread = None
+            _HTTPS_ACTIVE["on"] = False
         return True
 
     def request_summary(self):
@@ -1097,9 +1108,9 @@ def _make_handler(db_path, req_log=None):
             if not isinstance(self.connection, ssl.SSLSocket) and self._client_ip() not in ("127.0.0.1", "::1"):
                 self._send_json(403, {"error": "دخول الموظفين يحتاج رابط HTTPS على بورت 8443"})
                 return
-            if self._pin_locked():
-                self._send_json(429, {"error": "انتظر دقيقة قبل إعادة الدخول"})
-                return
+            # v7.20: قفل الـIP القديم مكانش بيخص دخول الحسابات — كان
+            # بيمنع كلمة مرور صحيحة لمدة دقيقة لو زميل على نفس الجهاز غلط
+            # خمس مرات. القفل بقى على الحساب نفسه (login_lockouts).
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 if not 0 < n <= 4096:
@@ -1113,6 +1124,14 @@ def _make_handler(db_path, req_log=None):
                 return
             db = self._db()
             try:
+                # v7.20: قفل الحساب — خمس محاولات غلط بتقفل الحساب نفسه
+                # (مش الـIP)، ومكتوب في القاعدة فبيفضل بعد إعادة التشغيل.
+                _locked, _left = db.login_locked(username)
+                if _locked:
+                    self._send_json(429, {"error":
+                        "الحساب مقفول مؤقتاً بعد محاولات خاطئة — جرّب بعد %d دقيقة"
+                        % max(1, int(_left // 60) + 1)})
+                    return
                 user = db.authenticate(username, password)
                 if user:
                     user = dict(db.conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
@@ -1125,10 +1144,31 @@ def _make_handler(db_path, req_log=None):
                 self._send_json(403, {"error": "الاسم mobile محجوز للدخول المشترك، أنشئ حساباً آخر"})
                 return
             if not user:
+                _now_locked = False
+                try:
+                    _ldb = self._db()
+                    try:
+                        _now_locked, _ = _ldb.note_login_failure(username)
+                    finally:
+                        _ldb.close()
+                except Exception:
+                    _now_locked = False
                 self._pin_failed()
                 self._track_login(username, False)
+                if _now_locked:
+                    self._send_json(429, {"error":
+                        "الحساب مقفول مؤقتاً بعد محاولات خاطئة — جرّب بعد 5 دقائق"})
+                    return
                 self._send_json(401, {"error": "اسم المستخدم أو كلمة المرور غير صحيحة"})
                 return
+            try:
+                _ldb = self._db()
+                try:
+                    _ldb.clear_login_failures(username)
+                finally:
+                    _ldb.close()
+            except Exception:
+                pass
             self._pin_succeeded()
             self._track_login(user["username"], True)
             token = secrets.token_urlsafe(32)
@@ -1185,11 +1225,22 @@ def _make_handler(db_path, req_log=None):
                 return False
             db = self._db()
             try:
-                legacy_enabled = db.get_setting("mobile_shared_pin_enabled", "1") == "1"
+                # v7.20: الافتراضي بقى «مقفول».
+                legacy_enabled = db.get_setting("mobile_shared_pin_enabled", "0") == "1"
             finally:
                 db.close()
             if not legacy_enabled:
                 self._send_json(401, {"error": "الدخول المشترك مغلق، استخدم حساب الموظف"})
+                return False
+            # v7.20: PIN المشترك مرفوض على اتصال غير مشفّر — بس لو فيه
+            # HTTPS شغّال فعلاً على الجهاز. لو HTTPS مش شغّال، الرفض هنا
+            # كان هيقفل كل الموبايلات من غير بديل.
+            if (https_available()
+                    and not isinstance(self.connection, ssl.SSLSocket)
+                    and self._client_ip() not in ("127.0.0.1", "::1")):
+                self._send_json(403, {"error":
+                    "الدخول المشترك (PIN) مرفوض على اتصال غير مشفّر — "
+                    "افتح رابط HTTPS على بورت 8443 أو استخدم حساب الموظف"})
                 return False
             # v5.7 (C9): the lock used to count EVERY unauthenticated
             # hit — 5 probes with no PIN at all locked the IP, and the

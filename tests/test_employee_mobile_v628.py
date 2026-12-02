@@ -25,6 +25,13 @@ class EmployeeMobile(unittest.TestCase):
             self.user_ids[name] = db.create_user(name, 'test-only-password', role, name.title())
         self.did = db.add_drug(dict(trade_en='Concurrent', trade_ar='', scientific='', company='', form='Tabs', strength='', category='', strips_per_box=1, tablets_per_strip=1, buy_price=1, sell_price=2, min_stock=0, barcode=''))
         db.conn.execute('INSERT INTO batches (drug_id,batch_no,expiry,qty_units,buy_price_unit,created_at) VALUES (?,?,?,?,?,?)', (self.did,'test','2030-01-01',100,1,'2026-11-21'))
+        # v7.20: a fresh database forces the admin's own factory password to
+        # be changed before anyone can sign in from a phone. These tests start
+        # after that has happened.
+        db.set_setting("first_run_password_pending", "0")
+        # These tests exercise the legacy shared-PIN path on purpose; v7.20
+        # ships it off by default, so the test turns it on explicitly.
+        db.set_setting("mobile_shared_pin_enabled", "1")
         db.conn.commit()
         db.close()
         self.handler = _make_handler(self.path)
@@ -133,6 +140,13 @@ class EmployeeMobile(unittest.TestCase):
         code,body=self.login('alice')
         self.assertEqual(code,200)
         self.assertEqual(self.request('GET','/api/invoices',token=body['token'])[0],200)
+        # v7.19: a fresh database has no admin123 at all, so that attempt is
+        # just a wrong password (401). A row that still holds the factory
+        # password is refused with 403 — prove that one directly.
+        self.assertEqual(self.login('admin','admin123')[0],401)
+        db=DB(self.path,init=False)
+        db.conn.execute("UPDATE users SET password_hash=? WHERE username='admin'", (hashlib.sha256(b'admin123').hexdigest(),))
+        db.conn.commit();db.close()
         self.assertEqual(self.login('admin','admin123')[0],403)
 
     def test_own_edit_and_reference_collision_guard(self):
