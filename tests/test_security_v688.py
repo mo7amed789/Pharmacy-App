@@ -109,9 +109,16 @@ class WiringTests(unittest.TestCase):
         src = open(os.path.join(SRC, "main.py"), encoding="utf-8").read()
         self.assertIn("db.rotate_first_run_passwords()", src)
         self.assertIn("_show_first_run_passwords", src)
-        self.assertIn("هتظهر مرة واحدة بس", src)
         # the dialog is only opened when the call returned passwords
         self.assertIn("if _first_run:", src)
+        # v7.41: main.py delegates to first_run.show_passwords, and it does
+        # NOT wipe the stored passwords on read any more — they are cleared
+        # only after the owner confirms he wrote them down.
+        self.assertIn("first_run.show_passwords", src)
+        self.assertNotIn('db.set_setting("first_run_credentials", "")', src)
+        first = open(os.path.join(SRC, "first_run.py"), encoding="utf-8").read()
+        self.assertIn("كتبت كلمات السر في مكان آمن", first)
+        self.assertIn("clear_pending(db)", first)
 
     def test_the_password_is_never_written_to_the_log(self):
         src = open(os.path.join(SRC, "main.py"), encoding="utf-8").read()

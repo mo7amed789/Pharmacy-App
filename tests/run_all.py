@@ -143,7 +143,11 @@ def main():
                  "test_attendance_shift_v734.py",
                  "test_email_report.py",
                  "test_diagnostics_v736.py",
-                 "test_drive_backup_v737.py"):
+                 "test_drive_backup_v737.py",
+                 "test_driver_dispatch_v738.py",
+                 "test_delivery_v739.py",
+                 "test_driver_branch_v740.py",
+                 "test_first_run_v741.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",
