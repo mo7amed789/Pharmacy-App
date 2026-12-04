@@ -1392,6 +1392,9 @@ def _make_handler(db_path, req_log=None):
                 elif path in ("/api/driver/accept", "/api/driver/decline"):
                     # v7.38: السواق قبل الطلبية أو رفضها من موبايله
                     self._api_driver_decision(path.endswith("/accept"))
+                elif path == "/api/driver/shift":
+                    # v7.40: بداية/نهاية شيفت السواق — من غير شيفت مفيش طلبات
+                    self._api_driver_shift()
                 elif path == "/api/delivery/pickup":
                     # v6.72: السواق بيكتب رقم الطلبية + كوده، والنظام
                     # بيسجل مين استلم وامتى. كل محاولة بتتسجل في اللوج.
@@ -1756,10 +1759,15 @@ def _make_handler(db_path, req_log=None):
             import delivery
             offers = delivery.pending_offers(db, driver["id"])
             mine = delivery.my_open_orders(db, driver["id"])
+            shift = delivery.driver_shift(db, driver["id"])
+            branch = delivery.effective_branch(db, driver.get("branch_id"))
             return {
                 "ok": True,
                 "driver": delivery.display_name(driver),
                 "mode": delivery.dispatch_mode(db),
+                "on_shift": bool(shift),
+                "shift_since": (shift or {}).get("started_at") or "",
+                "branch": delivery.branch_name(db, branch),
                 "offers": [self._driver_brief(db, o) for o in offers],
                 "mine": [self._driver_brief(db, o) for o in mine],
                 "server_time": time.strftime("%H:%M:%S"),
@@ -1818,6 +1826,48 @@ def _make_handler(db_path, req_log=None):
                 payload["order"] = self._driver_brief(db, fresh) if fresh else None
                 payload["accepted"] = bool(accept)
                 self._send_json(200, payload)
+            finally:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+
+        def _api_driver_shift(self):
+            """POST /api/driver/shift {"code": str, "action": "start"|"end"}.
+
+            v7.40: الشيفت بيتفتح من صفحة السواق بكوده، وبيتقفل بنفس الطريقة.
+            من غير شيفت مفتوح مفيش طلبية بتوصله — ده اللي بيمنع إن طلبية
+            تروح لسواق مش شغال دلوقتي.
+            """
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 4096:
+                    raise ValueError()
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError()
+            except (ValueError, TypeError):
+                self._send_json(400, {"error": "البيانات غير صالحة"})
+                return
+            db, driver, err = self._driver_identity(data)
+            if err:
+                self._send_json(err[0], err[1])
+                return
+            try:
+                import delivery
+                who = delivery.display_name(driver) or "driver"
+                action = str(data.get("action") or "start").strip().lower()
+                try:
+                    if action == "end":
+                        delivery.end_driver_shift(db, driver["id"],
+                                                  ip=self._client_ip(), user=who)
+                    else:
+                        delivery.start_driver_shift(db, driver["id"],
+                                                    ip=self._client_ip(), user=who)
+                except ValueError as e:
+                    self._send_json(409, {"error": str(e)})
+                    return
+                self._send_json(200, self._driver_board_payload(db, driver))
             finally:
                 try:
                     db.close()

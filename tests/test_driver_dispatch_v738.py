@@ -47,6 +47,10 @@ class DriverAcceptV738(unittest.TestCase):
                                       code="111111", user="admin")
         self.d2 = delivery.add_driver(self.db, "محمود", alias="محمود دليفري",
                                       code="222222", user="admin")
+        # v7.40: مفيش طلبات بتوصل لسواق من غير شيفت مفتوح — الشيفت هنا جزء
+        # من تجهيز الاختبار، وقواعد السباق نفسها ما اتغيرتش.
+        delivery.start_driver_shift(self.db, self.d1, user="admin")
+        delivery.start_driver_shift(self.db, self.d2, user="admin")
 
     # ---------------- helpers ----------------
     def _order(self, fee=0.0):
