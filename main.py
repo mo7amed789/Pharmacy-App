@@ -1074,26 +1074,23 @@ def _show_fatal_error(title, summary, detail=""):
         pass
 
 
-def _show_first_run_passwords(passwords):
-    """v6.88: كلمات سر أول تشغيل — بتتعرض مرة واحدة وبس.
+def _show_first_run_passwords(db, passwords):
+    """v7.41: كلمات سر أول تشغيل — شاشة كبيرة مستحيل تفوتها.
 
-    مفيش طريقة تتعرض تاني: مش متخزنة في أي مكان كنص، والحساب مجبور
-    يغيّرها أول دخول. اللي على الشاشة هنا هو الفرصة الوحيدة لحفظها.
+    الشاشة دي modal، عالية التباين، وفيه زرار نسخ، ومش بتتقفل غير لما
+    الصيدلي يعلّم إنه كتب الكلمات. والكلمات نفسها بتفضل محفوظة في
+    الإعدادات لحد التأكيد ده — فلو البرنامج اتقفل أو الشاشة ما اتأكدتش،
+    بتظهر تاني أول ما يفتح. بعد التأكيد بتتمسح ومش بتتخزن كنص في أي مكان.
     """
-    lines = ["دي كلمات السر الأولى للبرنامج. هتظهر مرة واحدة بس — "
-             "احفظها في مكان آمن قبل ما تقفل الرسالة.", ""]
-    for user in ("admin", "cashier"):
-        if user in passwords:
-            lines.append("%s:  %s" % (user, passwords[user]))
-    lines += ["", "أول ما تدخل بالحساب، البرنامج هيطلب منك تغيّر كلمة السر."]
-    msg = "\n".join(lines)
     try:
-        ui_dialogs.showinfo("كلمات السر الأولى", msg, parent=None)
+        import first_run
+        first_run.show_passwords(db, passwords)
         return
-    except Exception:
-        pass
+    except Exception as _e:
+        _startup_log("first-run dialog failed: %s" % type(_e).__name__)
     try:
-        print(msg)
+        print("\n".join("%s: %s" % (u, passwords[u]) for u in ("admin", "cashier")
+                        if u in passwords))
     except Exception:
         pass
 
@@ -1201,22 +1198,19 @@ def main():
         _first_run = {}
         _startup_log("first-run passwords failed: %s" % type(_e).__name__)
     if not _first_run:
-        # v7.19: قاعدة جديدة بتتولد بكلمات سر عشوائية من الأول (مفيش
-        # admin123 خالص)، والكلمات محفوظة هنا لحد أول عرض. بتتعرض مرة
-        # واحدة وبتتمسح بعدها.
+        # v7.41: الكلمات بتفضل محفوظة لحد ما الصيدلي يتأكد إنه كتبها.
+        # قبل كده كانت بتتمسح بمجرد القراءة، فلو الشاشة عدّت عليه ضاعت
+        # للأبد ولازم يعمل حسابات جديدة.
         try:
-            _cred = db.get_setting("first_run_credentials", "")
-            if _cred:
-                import json as _json
-                _first_run = _json.loads(_cred) or {}
-                db.set_setting("first_run_credentials", "")
+            import first_run as _first_run_mod
+            _first_run = _first_run_mod.pending_credentials(db)
         except Exception as _e:
             _first_run = {}
             _startup_log("first-run credentials read failed: %s" % type(_e).__name__)
     if _first_run:
         _startup_log("first-run passwords issued for %d account(s)"
                      % len(_first_run))
-        _show_first_run_passwords(_first_run)
+        _show_first_run_passwords(db, _first_run)
     try:
         login = LoginWindow(db, log_fn=_startup_log)
         user = login.run()

@@ -74,7 +74,8 @@ Built with Python standard library only (Tkinter + SQLite) — no pip packages, 
 1. Install Python 3.11+ from python.org (check "Add python.exe to PATH" — or use the `py` launcher).
 2. Download / clone this repository into a new folder, e.g. `C:\Users\mohamed\Desktop\pharmacy-enterprise`.
 3. Run `run.bat` **as administrator** the first time.
-4. Log in with `admin` / `admin123` (or `cashier` / `cashier123`) — you will be **forced to change the default password** on first login. Do this for both accounts.
+4. First start creates the two accounts with **random passwords** — there is no built-in default. A large dialog titled «كلمات السر الأولى» shows `admin` and `cashier` with their passwords and a copy button; it stays on screen until you tick "I wrote them down", and it shows again on the next start if you close it without confirming. First login forces a password change for each account.
+   Lost them? Close the program and run `python reset_admin.py` in the program folder: it backs up `pharmacy.db`, recreates `admin` and `cashier` with fresh random passwords, prints them, and tells you to re-add any employee accounts in Settings → «➕ مستخدم جديد».
 5. Enter your real data in order: pharmacy name in Settings → drugs (or import CSV, see `drugs_template.csv`) → suppliers → credit customers → opening stock via a purchase invoice (batch + expiry + quantity) → test sale + print + backup + phone test.
 
 This is an **empty install**: 0 drugs, 0 sales, 0 customers. No real pharmacy data is shipped.
@@ -83,7 +84,7 @@ This is an **empty install**: 0 drugs, 0 sales, 0 customers. No real pharmacy da
 
 - Never commit `pharmacy.db`, `backups/`, `certs/`, `*.pem`, `*.log` or `DEFAULT_LOGINS.txt` — they are in `.gitignore` for a reason. Your live database stays on your own PC only.
 - The mobile PIN is stored in the local database and shown only to the admin on the PC. The QR code contains it — do not share a QR screenshot outside the pharmacy, and regenerate the PIN if it leaks.
-- Change both default passwords on first login and delete `DEFAULT_LOGINS.txt` if you ever create one.
+- There are no default passwords. The first-run passwords are shown once, are never written to a log, and must be changed on first login. If they are lost, `python reset_admin.py` issues new ones on the machine itself (nothing is recoverable remotely, and nothing is stored in plain text).
 
 ## Cloud sync (Supabase) — v6.11
 
