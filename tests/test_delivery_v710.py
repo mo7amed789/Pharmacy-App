@@ -167,7 +167,9 @@ class TwoDevicesOneOrder(unittest.TestCase):
 class DeliverySourceContract(unittest.TestCase):
     def test_the_claim_is_a_conditional_update_not_a_python_check(self):
         src = open(os.path.join(APP, "delivery.py"), encoding="utf-8").read()
-        start = src.index("def deliver_order(db, order_id, user, shift_id=None):")
+        # v7.39: deliver_order gained an optional wait_seconds (the second device
+        # waits for the first instead of raising), so match the signature prefix.
+        start = src.index("def deliver_order(db, order_id, user, shift_id=None")
         body = src[start:src.index("def refuse_order(", start)]
         self.assertIn("BEGIN IMMEDIATE", src)
         self.assertIn("status='delivering'", body)

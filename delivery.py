@@ -23,6 +23,7 @@ import random
 import secrets
 import sqlite3
 import threading
+import time
 
 K_ENABLED = "delivery_enabled"
 K_FEE = "delivery_fee_default"
@@ -1170,7 +1171,66 @@ def _existing_delivery(db, order):
             "already": True}
 
 
-def deliver_order(db, order_id, user, shift_id=None):
+DELIVER_WAIT_SECONDS = 5.0      # v7.39: بنستنى الجهاز التاني يخلّص
+DELIVER_POLL_SECONDS = 0.15
+
+
+def _wait_for_other_device(db, order_id, seconds=None):
+    """جهاز تاني بيسجل نفس الطلبية دلوقتي — بنستنى نتيجته.
+
+    v7.39: التسليم بيمر بلحظة تكون الطلبية فيها «جاري التسليم» ولسه ملهاش
+    فاتورة (جوه create_sale_from_items فيه commit في النص، فالحالة دي
+    بتتشوف من جهاز تاني). قبل كده الجهاز التاني كان بيرمي خطأ
+    «الطلبية دي مش مع سواق (حالتها: جاري التسليم)» — رسالة مش مفهومة
+    لكاشير واقف قدام عميل. دلوقتي بنستنى لحد ما الفاتورة تتسجل، ونرجّع
+    نفس الفاتورة بدل الخطأ.
+    """
+    end = time.time() + (DELIVER_WAIT_SECONDS if seconds is None else float(seconds))
+    o = get_order(db, order_id) or {}
+    while time.time() < end:
+        if o.get("sale_id"):
+            return o
+        if o.get("status") != "delivering":
+            return o
+        time.sleep(DELIVER_POLL_SECONDS)
+        o = get_order(db, order_id) or {}
+    return o
+
+
+class _DeliveringElsewhere(Exception):
+    """جهاز تاني بيسجل نفس الطلبية دلوقتي (الحالة «جاري التسليم»).
+
+    مش خطأ للمستخدم — علامة داخلية إننا نطلع من قفل الكتابة ونستنى
+    بره لحد ما الفاتورة تتسجل، وبعدها نرجّع نفس الفاتورة."""
+
+
+DELIVER_OTHER_DEVICE_TEXT = ("الطلبية دي بيتسجل تسليمها من جهاز تاني دلوقتي — "
+                             "استنى لحظة واضغط «تم التسليم» تاني")
+
+
+def deliver_order(db, order_id, user, shift_id=None, wait_seconds=None):
+    """تسليم الطلبية — والجهاز التاني بيستنى بدل ما ياخد خطأ (v7.39).
+
+    لو لقينا الطلبية «جاري التسليم» (جهاز تاني بيسجلها) بنطلع من القفل
+    فوراً، بنستنى بره القفل (عشان التاني يقدر يخلّص ويكتب فاتورته)، وبعدها
+    بنرجّع نفس الفاتورة. لو محدش خلّص في الوقت المحدد، المستخدم بياخد
+    رسالة مفهومة — مش استثناء غامض ولا فاتورة تانية.
+    """
+    try:
+        return _deliver_order_once(db, order_id, user, shift_id, wait_seconds)
+    except _DeliveringElsewhere:
+        fresh = _wait_for_other_device(db, order_id, wait_seconds)
+        if fresh.get("sale_id"):
+            res = _existing_delivery(db, fresh)
+            if hasattr(db, "audit"):
+                db.audit(user or "", "delivery_delivered_twice",
+                         "%s — رجّع الفاتورة %s (جهاز تاني كان بيسجلها)"
+                         % (fresh.get("order_no"), res["invoice_no"]))
+            return res
+        raise ValueError(DELIVER_OTHER_DEVICE_TEXT)
+
+
+def _deliver_order_once(db, order_id, user, shift_id=None, wait_seconds=None):
     """تسليم الطلبية = فاتورة بيع حقيقية.
 
     مبنعملش حساب تاني: بننادي نفس دالة البيع اللي الكاشير بيستخدمها
@@ -1186,6 +1246,17 @@ def deliver_order(db, order_id, user, shift_id=None):
       3. الفاتورة بتتسجل على نفس الاتصال، فأول commit بيحفظ الاتنين مع بعض.
       4. اللي بيوصل متأخر بيلاقي sale_id موجود فيرجّع نفس الفاتورة.
     """
+    # v7.39: قبل ما ناخد قفل الكتابة، لو جهاز تاني بيسجلها دلوقتي بنستنى
+    # (والقفل مش في إيدينا، فالتاني يقدر يخلّص ويكتب فاتورته).
+    _pre = get_order(db, order_id) or {}
+    if _pre.get("status") == "delivering" and not _pre.get("sale_id"):
+        _pre = _wait_for_other_device(db, order_id, wait_seconds)
+        if _pre.get("sale_id"):
+            res = _existing_delivery(db, _pre)
+            if hasattr(db, "audit"):
+                db.audit(user or "", "delivery_delivered_twice",
+                         "%s — رجّع الفاتورة %s" % (_pre.get("order_no"), res["invoice_no"]))
+            return res
     _begin_immediate(db)
     try:
         o = get_order(db, order_id)
@@ -1198,6 +1269,9 @@ def deliver_order(db, order_id, user, shift_id=None):
                          "%s — رجّع الفاتورة %s" % (o["order_no"], res["invoice_no"]))
             return res
         if o["status"] != "out":
+            if o["status"] == "delivering":
+                # v7.39: جهاز تاني بيسجلها — بنطلع من القفل ونستنى بره
+                raise _DeliveringElsewhere(order_id)
             raise ValueError("الطلبية دي مش مع سواق (حالتها: %s)"
                              % AR_STATUS.get(o["status"], o["status"]))
         claimed = db.conn.execute(
@@ -1210,6 +1284,12 @@ def deliver_order(db, order_id, user, shift_id=None):
             fresh = get_order(db, order_id)
             if fresh and fresh.get("sale_id"):
                 return _existing_delivery(db, fresh)
+            # v7.39: سابها «جاري التسليم» وبيخلّص دلوقتي — بنستنى الفاتورة
+            if fresh and fresh.get("status") == "delivering":
+                fresh = _wait_for_other_device(db, order_id, wait_seconds)
+                if fresh.get("sale_id"):
+                    return _existing_delivery(db, fresh)
+                raise _DeliveringElsewhere(order_id)
             raise ValueError("الطلبية بتتسجل من جهاز تاني دلوقتي — أعد المحاولة")
         spec = _items_spec(db, order_id)
         # ملاحظة: طرق الدفع في شاشة الطلبية «كاش عند التسليم» بس، فالاتنين
@@ -1581,7 +1661,7 @@ def decline_order(db, order_id, driver_id, user="", ip=""):
 
 
 # v7.38: بعد كام دقيقة من غير قبول، الصيدلي لازم يشوف إن الطلبية واقفة.
-UNACCEPTED_WARN_MIN = 5
+UNACCEPTED_WARN_MIN = 3
 
 
 def minutes_since(iso_text):
