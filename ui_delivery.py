@@ -9,7 +9,7 @@ sales / sale_returns / shifts من التاب ده.
 """
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QVBoxLayout, QWidget,
 )
@@ -174,7 +174,9 @@ class DeliveryTabsMixin:
         tab.addWidget(set_card)
 
         self.dlv_load_settings()
-        self.dlv_refresh()
+        # v7.42: أول ملء للجدولين بيستنى دورة الحدث اللي بعدها، فأول ضغطة
+        # على التاب مش بتستنى ملء 200+ صف قبل ما الصفحة تظهر.
+        QTimer.singleShot(0, self.dlv_refresh)
 
     # ------------------------------------------------------------ إعدادات
     def dlv_load_settings(self):

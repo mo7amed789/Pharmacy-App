@@ -198,12 +198,16 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         QTimer.singleShot(0, self._stamp_theme_qss)
 
         # v6.31/v6.35: prebuild the everyday pages one per event-loop turn so
-        # the first click on them is instant, but keep the two heavy ones
-        # (Settings 7 ≈580ms, Mobile 9 ≈720ms) on demand — building them right
-        # after login was what pushed startup past five seconds, which Windows
-        # reports as "not responding".
+        # the first click on them is instant. The two heavy ones (Settings 7,
+        # Mobile 9) stay on demand: building them right after login was what
+        # pushed startup past five seconds, which Windows reports as "not
+        # responding".
+        # v7.42: Delivery (10) and Settings (7) join the queue at the END, with
+        # a longer gap, because the owner reported that opening them is slow.
+        # They are now built in the background after the everyday pages
+        # instead of synchronously on the click.
         self._prebuild_queue = [
-            i for i in (4, 6, 5, 8, 3, 1, 2)
+            i for i in (4, 6, 5, 8, 3, 1, 2, 10, 7)
             if i not in hidden and not self._tab_built.get(i)
         ]
         QTimer.singleShot(1200, self._prebuild_next)
@@ -684,6 +688,12 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
                     QTimer.singleShot(0, _bc.setFocus)
             except Exception:
                 pass
+        # v7.42: الصفحة بتاخد ستايل الثيم وقت بنائها (في الخلفية) بدل أول ما
+        # تتفتح. ده كان بيأخر أول ضغطة على الإعدادات والدليفري بحوالي 60-120ms.
+        try:
+            self._stamp_theme_qss(page)
+        except Exception:
+            pass
 
     def _prebuild_next(self):
         """Build one not-yet-built page, then yield to the event loop again.
@@ -710,7 +720,9 @@ class App(MasterDataMixin, CoreTabsMixin, OpsTabsMixin, SystemTabsMixin,
         except Exception:
             pass
         if queue:
-            QTimer.singleShot(120, self._prebuild_next)
+            # v7.42: the heavy pages at the end of the queue get a longer gap,
+            # so their build does not land right after another one.
+            QTimer.singleShot(900 if idx in (10, 7) else 120, self._prebuild_next)
 
     def switchTo(self, interface):
         """FluentWindow.switchTo with the 250ms slide-in dropped on fast hops.
