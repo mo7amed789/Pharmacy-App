@@ -3,19 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>استلام طلبية — الدليفري</title>
+<title>طلباتي — الدليفري</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 18px 16px 40px;
+    margin: 0; padding: 14px 14px 40px;
     background: #14161a; color: #eef1f5;
     font-family: "Segoe UI", Tahoma, Arial, sans-serif;
-    font-size: 17px; line-height: 1.6;
+    font-size: 17px; line-height: 1.55;
   }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: #9aa4b2; font-size: 14px; margin-bottom: 18px; }
-  label { display: block; margin: 14px 0 6px; font-size: 15px; color: #c8d0da; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  h2 { font-size: 17px; margin: 18px 0 8px; }
+  .sub { color: #9aa4b2; font-size: 14px; margin-bottom: 10px; }
+  .net { font-size: 13px; margin-bottom: 12px; }
+  .net b { font-weight: 600; }
+  .ok { color: #5fd39a; } .bad { color: #ff8a80; }
+  label { display: block; margin: 12px 0 6px; font-size: 15px; color: #c8d0da; }
   input {
     width: 100%; padding: 15px 14px; font-size: 20px; letter-spacing: 1px;
     border-radius: 12px; border: 1px solid #2c333d; background: #1c2128;
@@ -23,94 +27,400 @@
   }
   input:focus { outline: none; border-color: #35c8c8; }
   button {
-    width: 100%; margin-top: 20px; padding: 18px 14px; font-size: 20px;
-    font-weight: 700; border: 0; border-radius: 14px;
-    background: #35c8c8; color: #06201f;
+    padding: 15px 14px; font-size: 17px; font-weight: 700; border: 0;
+    border-radius: 12px; background: #35c8c8; color: #06201f; width: 100%;
+    margin-top: 12px;
   }
   button:disabled { opacity: .55; }
-  .box {
-    margin-top: 20px; padding: 16px; border-radius: 14px;
-    background: #1c2128; border: 1px solid #2c333d; display: none;
+  button.ghost { background: #232a33; color: #cfd7e1; margin-top: 8px; }
+  button.small { width: auto; padding: 10px 16px; font-size: 15px; margin: 0; }
+  .card {
+    background: #1c2128; border: 1px solid #2c333d; border-radius: 14px;
+    padding: 14px; margin-bottom: 10px;
   }
-  .ok { border-color: #2f9e6b; }
-  .bad { border-color: #c0554e; }
-  .big { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
-  .row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .card.new { border-color: #35c8c8; }
+  .card.mine { border-color: #3a4450; }
+  .no { font-weight: 700; font-size: 17px; }
+  .tag { font-size: 13px; color: #9aa4b2; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; font-size: 15px; }
   .row span:first-child { color: #9aa4b2; }
-  .hint { margin-top: 22px; color: #7d8794; font-size: 13px; text-align: center; }
+  .items { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #2c333d; }
+  .items .row span:first-child { color: #eef1f5; }
+  .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .acts button { flex: 1; }
+  .empty { color: #7d8794; font-size: 15px; padding: 6px 2px; }
+  .flash { animation: flash 1s ease-in-out 3; }
+  @keyframes flash { 50% { background: #223b3b; } }
+  .box { margin-top: 14px; padding: 14px; border-radius: 14px; background: #1c2128;
+         border: 1px solid #2c333d; display: none; }
+  .box.good { border-color: #2f9e6b; } .box.err { border-color: #c0554e; }
+  .big { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+  details { margin-top: 26px; }
+  summary { color: #9aa4b2; font-size: 15px; }
+  .hint { margin-top: 18px; color: #7d8794; font-size: 13px; text-align: center; }
 </style>
 </head>
 <body>
-  <h1>استلام طلبية دليفري</h1>
-  <div class="sub">اكتب رقم الطلبية والكود بتاعك (٦ أرقام)، وبعد كده خد الطلبية.</div>
+  <h1 id="title">طلباتي — الدليفري</h1>
+  <div class="sub" id="who">اكتب الكود بتاعك، وبعدها طلبات الصيدلية تيجي هنا لوحدها.</div>
+  <div class="net" id="net"></div>
 
-  <label for="order">رقم الطلبية</label>
-  <input id="order" inputmode="numeric" autocomplete="off" placeholder="DLV-20261201-0001">
+  <div id="loginBox">
+    <label for="code">الكود بتاعك</label>
+    <input id="code" inputmode="numeric" autocomplete="off" placeholder="••••••" maxlength="6">
+    <button id="enter">دخول</button>
+  </div>
 
-  <label for="code">الكود بتاعك</label>
-  <input id="code" inputmode="numeric" autocomplete="off" placeholder="••••••" maxlength="6">
+  <div id="board" style="display:none">
+    <h2>طلبات جديدة <span class="tag" id="offerCount"></span></h2>
+    <div id="offers"><div class="empty">مفيش طلبات جديدة دلوقتي.</div></div>
 
-  <button id="go">استلمت الطلبية</button>
+    <h2>معايا دلوقتي <span class="tag" id="mineCount"></span></h2>
+    <div id="mine"><div class="empty">مفيش طلبات معاك.</div></div>
+
+    <button id="beep" class="ghost">🔔 تشغيل صوت التنبيه</button>
+    <button id="logout" class="ghost">🚪 خروج</button>
+  </div>
+
+  <details id="pickupBox">
+    <summary>استلام طلبية برقمها (لو الصيدلية قالت لك)</summary>
+    <label for="order">رقم الطلبية</label>
+    <input id="order" inputmode="numeric" autocomplete="off" placeholder="DLV-20261201-0001">
+    <label for="code2">الكود بتاعك</label>
+    <input id="code2" inputmode="numeric" autocomplete="off" placeholder="••••••" maxlength="6">
+    <button id="go">استلمت الطلبية</button>
+  </details>
 
   <div id="out" class="box"></div>
 
-  <div class="hint">لو الكود مش شغال، كلّم الصيدلية — الكود بيتغير من عندهم في أي وقت.</div>
+  <div class="hint">الصفحة دي بتسأل الصيدلية كل ٤ ثواني على شبكة الصيدلية بس. مفيش إنترنت ومفيش تطبيق.</div>
 
 <script>
 (function () {
-  var q = new URLSearchParams(location.search);
-  var orderEl = document.getElementById("order");
-  var codeEl = document.getElementById("code");
-  var out = document.getElementById("out");
-  var go = document.getElementById("go");
+  var KEY = "malaeb_driver_code";           // sessionStorage: الكود بيفضل في الجهاز لحد ما يقفل التاب
+  var POLL_MS = 4000;
+  var code = "";
+  var timer = null;
+  var lastOfferIds = "";
+  var audioCtx = null;
+  var soundOn = false;
+  var failCount = 0;
 
-  // لو الصفحة اتفتحت من QR الإيصال، رقم الطلبية بيبقى جاهز
-  var pre = q.get("o") || "";
-  if (pre) { orderEl.value = pre; }
+  var $ = function (id) { return document.getElementById(id); };
+  var offersEl = $("offers"), mineEl = $("mine"), netEl = $("net");
+  var titleEl = $("title"), whoEl = $("who"), out = $("out");
+  var baseTitle = document.title;
 
-  // v6.82: بنبني العناصر بـ textContent — مفيش حقن HTML خالص.
-  // اسم عميل جاي من رد السيرفر (أو أي نص) مينفعش يبقى HTML يتنفذ
-  // على موبايل السواق.
+  function setNet(text, good) {
+    netEl.textContent = text;
+    netEl.className = "net " + (good ? "ok" : "bad");
+  }
+
+  function money(n) { return (Number(n) || 0).toFixed(2) + " ج.م"; }
+
+  // كل النصوص بتتحط بـ textContent — مفيش HTML جاي من السيرفر بيتنفذ
+  function el(tag, cls, text) {
+    var d = document.createElement(tag);
+    if (cls) { d.className = cls; }
+    if (text != null) { d.textContent = String(text); }
+    return d;
+  }
+
+  // كارت الطلبية بكل التفاصيل اللي السواق محتاجها قبل ما يقول «قبول»:
+  // العميل، تليفونه (يتكلم منه على طول)، العنوان، الأصناف، رسوم التوصيل.
+  function card(o, kind) {
+    var c = el("div", "card " + kind);
+    var head = el("div", "row");
+    head.appendChild(el("div", "no", o.order_no || ""));
+    head.appendChild(el("div", "tag", (o.waiting_min || 0) + " دقيقة"));
+    c.appendChild(head);
+
+    var r1 = el("div", "row");
+    r1.appendChild(el("span", null, "العميل"));
+    r1.appendChild(el("span", null, o.customer || "—"));
+    c.appendChild(r1);
+
+    if (o.phone) {
+      var rp = el("div", "row");
+      rp.appendChild(el("span", null, "التليفون"));
+      var a = document.createElement("a");
+      a.href = "tel:" + String(o.phone).replace(/[^0-9+]/g, "");
+      a.textContent = o.phone;
+      a.style.color = "#35c8c8";
+      rp.appendChild(a);
+      c.appendChild(rp);
+    }
+
+    var r2 = el("div", "row");
+    r2.appendChild(el("span", null, "العنوان"));
+    r2.appendChild(el("span", null, [o.area, o.address].filter(Boolean).join(" — ") || "—"));
+    c.appendChild(r2);
+
+    var items = o.items_detail || [];
+    if (items.length) {
+      var box = el("div", "items");
+      box.appendChild(el("div", "tag", "الأصناف"));
+      items.forEach(function (it) {
+        var row = el("div", "row");
+        row.appendChild(el("span", null, (it.name || "صنف") + " × " + it.qty));
+        row.appendChild(el("span", null, money(it.line)));
+        box.appendChild(row);
+      });
+      c.appendChild(box);
+    }
+
+    if (o.delivery_fee) {
+      var rf = el("div", "row");
+      rf.appendChild(el("span", null, "رسوم التوصيل"));
+      rf.appendChild(el("span", null, money(o.delivery_fee)));
+      c.appendChild(rf);
+    }
+
+    var r4 = el("div", "row");
+    r4.appendChild(el("span", null, o.cod ? "تحصيل من العميل" : "مدفوع مقدماً"));
+    var strong = el("span", null, money(o.total));
+    strong.style.fontWeight = "700";
+    r4.appendChild(strong);
+    c.appendChild(r4);
+
+    if (kind === "mine") {
+      var r6 = el("div", "row");
+      r6.appendChild(el("span", null, "الحالة"));
+      r6.appendChild(el("span", null, o.status_ar || ""));
+      c.appendChild(r6);
+    }
+    return c;
+  }
+
   function show(kind, title, rows) {
     out.className = "box " + kind;
     out.style.display = "block";
     while (out.firstChild) { out.removeChild(out.firstChild); }
-    var big = document.createElement("div");
-    big.className = "big";
-    big.textContent = String(title == null ? "" : title);
-    out.appendChild(big);
+    out.appendChild(el("div", "big", title));
     (rows || []).forEach(function (r) {
-      var row = document.createElement("div");
-      row.className = "row";
-      var a = document.createElement("span");
-      a.textContent = String((r && r[0]) == null ? "" : r[0]);
-      var b = document.createElement("span");
-      b.textContent = String((r && r[1]) == null ? "" : r[1]);
-      row.appendChild(a);
-      row.appendChild(b);
+      var row = el("div", "row");
+      row.appendChild(el("span", null, r[0]));
+      row.appendChild(el("span", null, r[1]));
       out.appendChild(row);
     });
   }
 
-  function submit() {
-    var order = (orderEl.value || "").trim();
-    var code = (codeEl.value || "").trim();
-    if (!order || !code) {
-      show("bad", "اكتب رقم الطلبية والكود", []);
-      return;
+  // ------------------------------------------------ الصوت والتنبيه
+  function ensureAudio() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { return null; }
+      if (!audioCtx) { audioCtx = new AC(); }
+      if (audioCtx.state === "suspended") { audioCtx.resume(); }
+      return audioCtx;
+    } catch (e) { return null; }
+  }
+
+  function beep(times) {
+    var ctx = ensureAudio();
+    if (!ctx) { return; }
+    for (var i = 0; i < (times || 1); i++) {
+      var t0 = ctx.currentTime + i * 0.45;
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(t0); osc.stop(t0 + 0.4);
     }
-    go.disabled = true;
+  }
+
+  function notify(count) {
+    // إشعار النظام بيتطلب سياق آمن (https) وموافقة — لو مش متاح بنكتفي بالصوت
+    try {
+      if (!("Notification" in window)) { return; }
+      if (Notification.permission === "granted") {
+        new Notification("طلبية جديدة", { body: count + " طلبية مستنية قبولك", tag: "malaeb" });
+      }
+    } catch (e) {}
+  }
+
+  function flashTitle(n) {
+    if (document.hidden) {
+      document.title = "(" + n + ") " + baseTitle;
+    } else {
+      document.title = baseTitle;
+    }
+  }
+
+  // ------------------------------------------------ الاتصال
+  function getBoard() {
+    return fetch("/api/driver/board", { headers: { "X-Driver-Code": code }, cache: "no-store" })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); });
+  }
+
+  function post(url, orderId) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order_id: orderId, code: code })
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); });
+  }
+
+  function render(j) {
+    var offers = j.offers || [];
+    var mine = j.mine || [];
+    $("offerCount").textContent = offers.length ? "(" + offers.length + ")" : "";
+    $("mineCount").textContent = mine.length ? "(" + mine.length + ")" : "";
+
+    while (offersEl.firstChild) { offersEl.removeChild(offersEl.firstChild); }
+    if (!offers.length) {
+      offersEl.appendChild(el("div", "empty", "مفيش طلبات جديدة دلوقتي."));
+    } else {
+      offers.forEach(function (o) {
+        var c = card(o, "new");
+        var acts = el("div", "acts");
+        var b = el("button", null, "قبول الطلبية");
+        b.addEventListener("click", function () { decide("/api/driver/accept", o.id, b); });
+        var s = el("button", "ghost", "تخطي");
+        s.addEventListener("click", function () { decide("/api/driver/decline", o.id, s); });
+        acts.appendChild(b); acts.appendChild(s);
+        c.appendChild(acts);
+        offersEl.appendChild(c);
+      });
+    }
+
+    while (mineEl.firstChild) { mineEl.removeChild(mineEl.firstChild); }
+    if (!mine.length) {
+      mineEl.appendChild(el("div", "empty", "مفيش طلبات معاك."));
+    } else {
+      mine.forEach(function (o) { mineEl.appendChild(card(o, "mine")); });
+    }
+
+    // صوت مرة واحدة لكل طلبية جديدة — مش كل ٤ ثواني
+    var ids = offers.map(function (o) { return o.id; }).join(",");
+    if (offers.length && ids !== lastOfferIds) {
+      beep(offers.length > 1 ? 2 : 1);
+      notify(offers.length);
+      offersEl.classList.remove("flash");
+      void offersEl.offsetWidth;
+      offersEl.classList.add("flash");
+    }
+    lastOfferIds = ids;
+    flashTitle(offers.length);
+  }
+
+  function decide(url, orderId, btn) {
+    if (btn) { btn.disabled = true; }
+    post(url, orderId).then(function (res) {
+      if (btn) { btn.disabled = false; }
+      var j = res.j || {};
+      if (res.ok && j.ok) {
+        var o = j.order || {};
+        if (j.accepted) {
+          show("good", "الطلبية بقت عليك", [
+            ["الطلبية", o.order_no || ""],
+            ["العميل", o.customer || "—"],
+            ["المكان", o.area || o.address || "—"],
+            [o.cod ? "تحصيل من العميل" : "مدفوع مقدماً", money(o.total)]
+          ]);
+          beep(1);
+        } else {
+          show("good", "شيلناها من قايمتك", [["الطلبية", o.order_no || ""]]);
+        }
+        render(j);
+      } else {
+        show("err", j.error || "مش عارف أنفذ الطلب — جرّب تاني", []);
+        poll();
+      }
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      show("err", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []);
+    });
+  }
+
+  function poll() {
+    if (!code) { return; }
+    getBoard().then(function (res) {
+      if (res.ok && res.j && res.j.ok) {
+        failCount = 0;
+        whoEl.textContent = "أهلاً " + (res.j.driver || "") + " — الطلبات بتوصل هنا لوحدها.";
+        setNet("متصل بالصيدلية · آخر تحديث " + (res.j.server_time || ""), true);
+        render(res.j);
+      } else if (res.j && res.j.error) {
+        setNet(res.j.error, false);
+        if (res.j.error.indexOf("الكود") >= 0) { signOut(); }
+      } else {
+        throw new Error("bad");
+      }
+    }).catch(function () {
+      failCount += 1;
+      setNet("مفيش اتصال بالصيدلية — بجرب تاني…", false);
+      if (failCount === 3) { show("err", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []); }
+    });
+  }
+
+  function startPolling() {
+    if (timer) { clearInterval(timer); }
+    poll();
+    timer = setInterval(poll, POLL_MS);
+  }
+
+  function signIn(c) {
+    code = c;
+    try { sessionStorage.setItem(KEY, c); } catch (e) {}
+    $("loginBox").style.display = "none";
+    $("board").style.display = "block";
+    $("code2").value = c;
+    startPolling();
+  }
+
+  function signOut() {
+    code = "";
+    try { sessionStorage.removeItem(KEY); } catch (e) {}
+    if (timer) { clearInterval(timer); timer = null; }
+    $("board").style.display = "none";
+    $("loginBox").style.display = "block";
+    document.title = baseTitle;
+    whoEl.textContent = "اكتب الكود بتاعك، وبعدها طلبات الصيدلية تيجي هنا لوحدها.";
+    setNet("", true);
+  }
+
+  // ------------------------------------------------ أحداث
+  $("enter").addEventListener("click", function () {
+    var c = ($("code").value || "").trim();
+    if (!c) { setNet("اكتب الكود الأول", false); return; }
+    signIn(c);
+  });
+  $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") { $("enter").click(); } });
+
+  $("logout").addEventListener("click", signOut);
+
+  $("beep").addEventListener("click", function () {
+    soundOn = true;
+    beep(1);
+    $("beep").textContent = "🔔 الصوت شغال";
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { poll(); }
+  });
+
+  // استلام برقم الطلبية — زي الأول بالظبط
+  function submitPickup() {
+    var order = ($("order").value || "").trim();
+    var c = ($("code2").value || "").trim() || code;
+    if (!order || !c) { show("err", "اكتب رقم الطلبية والكود", []); return; }
+    $("go").disabled = true;
     fetch("/api/delivery/pickup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ order_no: order, code: code })
+      body: JSON.stringify({ order_no: order, code: c })
     }).then(function (r) {
       return r.json().then(function (j) { return { ok: r.ok, j: j }; });
     }).then(function (res) {
-      go.disabled = false;
+      $("go").disabled = false;
       var j = res.j || {};
       if (res.ok && j.ok) {
-        show("ok", "تم الاستلام", [
+        show("good", "تم الاستلام", [
           ["الطلبية", j.order_no || order],
           ["السواق", j.driver || ""],
           ["العميل", j.customer || "—"],
@@ -118,21 +428,30 @@
           ["عدد الأصناف", String(j.items || 0)],
           ["المطلوب تحصيله", (j.cod ? (j.total || 0).toFixed(2) + " ج.م" : "مدفوع مقدماً")]
         ]);
-        codeEl.value = "";
+        poll();
       } else {
-        show("bad", j.error || "مش عارف أستلم الطلبية دي", []);
+        show("err", j.error || "مش عارف أستلم الطلبية دي", []);
       }
     }).catch(function () {
-      go.disabled = false;
-      show("bad", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []);
+      $("go").disabled = false;
+      show("err", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []);
     });
   }
+  $("go").addEventListener("click", submitPickup);
+  $("code2").addEventListener("keydown", function (e) { if (e.key === "Enter") { submitPickup(); } });
 
-  go.addEventListener("click", submit);
-  codeEl.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") { submit(); }
-  });
-  if (!pre) { orderEl.focus(); } else { codeEl.focus(); }
+  // لو الجهاز فتح الصفحة قبل كده، الكود لسه في التاب
+  try {
+    var saved = sessionStorage.getItem(KEY);
+    if (saved) { $("code").value = saved; signIn(saved); }
+  } catch (e) {}
+
+  var q = new URLSearchParams(location.search);
+  var pre = q.get("o") || "";
+  if (pre) {
+    $("order").value = pre;
+    $("pickupBox").open = true;
+  }
 })();
 </script>
 </body>

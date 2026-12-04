@@ -78,8 +78,8 @@ class DeliveryTabsMixin:
         ui_theme.configure_table(
             self.tree_dlv,
             ("رقم الطلبية", "الوقت", "العميل", "الهاتف", "المنطقة", "الحالة",
-             "حضّرها", "السواق", "الإجمالي"),
-            (195, 90, 120, 130, 95, 100, 110, 105, 105),
+             "حضّرها", "السواق", "القبول", "الإجمالي"),
+            (195, 90, 120, 130, 95, 100, 100, 95, 120, 105),
             stretch_cols=(2,), min_height=260)
         tab.addWidget(self.tree_dlv, 1)
 
@@ -148,6 +148,18 @@ class DeliveryTabsMixin:
         row1.addWidget(self.cb_dlv_slip)
         row1.addStretch(1)
         sl.addLayout(row1)
+        # v7.38: طريقة وصول الطلبية للسواقين
+        row2 = QHBoxLayout()
+        row2.addWidget(BodyLabel("توزيع الطلبات على السواقين:"))
+        self.cb_dlv_dispatch = ComboBox()
+        self.cb_dlv_dispatch.addItem("الكل يشوف، أول واحد يقبل",
+                                     userData=delivery.DISPATCH_BROADCAST)
+        self.cb_dlv_dispatch.addItem("إسناد لسواق واحد",
+                                     userData=delivery.DISPATCH_ASSIGN)
+        self.cb_dlv_dispatch.currentIndexChanged.connect(lambda _i: self.dlv_save_settings())
+        row2.addWidget(self.cb_dlv_dispatch)
+        row2.addStretch(1)
+        sl.addLayout(row2)
         self.lbl_dlv_hint = CaptionLabel("")
         sl.addWidget(self.lbl_dlv_hint)
         tab.addWidget(set_card)
@@ -163,6 +175,12 @@ class DeliveryTabsMixin:
             self.chk_dlv_enabled.blockSignals(False)
             fee = delivery.default_fee(self.db)
             self.e_dlv_fee.setText("%.2f" % fee if fee else "0")
+            if hasattr(self, "cb_dlv_dispatch"):
+                didx = self.cb_dlv_dispatch.findData(delivery.dispatch_mode(self.db))
+                if didx >= 0:
+                    self.cb_dlv_dispatch.blockSignals(True)
+                    self.cb_dlv_dispatch.setCurrentIndex(didx)
+                    self.cb_dlv_dispatch.blockSignals(False)
             idx = self.cb_dlv_slip.findData(delivery.slip_size(self.db))
             if idx >= 0:
                 self.cb_dlv_slip.blockSignals(True)
@@ -186,6 +204,10 @@ class DeliveryTabsMixin:
             self.db.set_setting(delivery.K_FEE, "%.2f" % fee)
             slip = self.cb_dlv_slip.currentData() or "80mm"
             self.db.set_setting(delivery.K_SLIP, slip)
+            if hasattr(self, "cb_dlv_dispatch"):
+                delivery.set_dispatch_mode(
+                    self.db, self.cb_dlv_dispatch.currentData() or
+                    delivery.DISPATCH_BROADCAST, user=getattr(self.db, "actor", "") or "")
             self.dlv_load_settings()
         except Exception as e:
             self.lbl_dlv_hint.setText("تعذر الحفظ: %s" % e)
@@ -210,12 +232,37 @@ class DeliveryTabsMixin:
                 delivery.AR_STATUS.get(o["status"], o["status"]),
                 o["prepared_by"] or "",
                 drv_names.get(o["driver_id"], ""),
+                # v7.38: مين قبل الطلبية من موبايله وامتى — أو إنها لسه مستنية
+                (delivery.accepted_label(self.db, o)
+                 or (self._dlv_waiting_text(o) if o["status"] in
+                     ("new", "preparing", "ready") else "—")),
                 money(o["total"]),
             ))
         ui_theme.set_table_rows(self.tree_dlv, out)
         if hasattr(self, "lbl_dlv_count"):
-            self.lbl_dlv_count.setText("%d طلبية" % len(out))
+            # v7.38: كام واحدة لسه محدش قبلها — الصيدلي بيشوفها من بعيد
+            try:
+                summ = delivery.unaccepted_summary(self.db)
+            except Exception:
+                summ = {"count": 0, "oldest_min": 0, "late": 0, "warn_min": 5}
+            extra = ""
+            if summ["count"]:
+                extra = " · %d بانتظار قبول سواق · أقدمها %d دقيقة" % (
+                    summ["count"], summ["oldest_min"])
+                if summ["late"]:
+                    extra += " · ⚠ %d عدّت %d دقايق — كلّم السواقين" % (
+                        summ["late"], summ["warn_min"])
+            self.lbl_dlv_count.setText("%d طلبية%s" % (len(out), extra))
         self.dlv_refresh_drivers()
+
+    def _dlv_waiting_text(self, o):
+        """نص خانة «القبول» لطلبية لسه محدش قبلها: بقالها قد إيه، وعلامة
+        تحذير بعد حد التحذير — عشان الطلبية الواقفة تبان من غير ما يفتحها."""
+        mins = delivery.minutes_since(o.get("entered_at") or o.get("created_at") or "")
+        warn = int(getattr(delivery, "UNACCEPTED_WARN_MIN", 5))
+        if mins >= warn:
+            return "⚠ بانتظار سواق · %d دقيقة" % mins
+        return "بانتظار سواق · %d دقيقة" % mins if mins else "بانتظار سواق"
 
     def dlv_refresh(self, *args, **kwargs):
         """v7.32: كل الشاشة تحت حماية واحدة — أي فشل في أول استعلام أو في آخره

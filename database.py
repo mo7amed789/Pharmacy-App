@@ -675,6 +675,7 @@ class DB:
         self._migrate_v7_4()
         self._migrate_v7_18()
         self._migrate_v7_20()
+        self._migrate_v7_38()
         self._check_schema_version()
 
     def _read_schema_version(self):
@@ -918,6 +919,16 @@ class DB:
             order_id INTEGER, driver_id INTEGER,
             ok INTEGER DEFAULT 0, reason TEXT DEFAULT '',
             ip TEXT DEFAULT '', created_at TEXT DEFAULT ''
+        );
+        -- v7.38 (قبول السواق): الطلبية اللي الصيدلي دخلها بتتعرض على
+        -- موبايل السواق، وهو اللي بيقبلها. كل قبول/رفض بيتسجل هنا بالاسم
+        -- والوقت — عشان يبان مين شاف الطلبية ومين سابها ومين خدها.
+        CREATE TABLE IF NOT EXISTS delivery_offers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL, driver_id INTEGER NOT NULL,
+            action TEXT DEFAULT 'accepted',
+            ip TEXT DEFAULT '', created_at TEXT DEFAULT '',
+            UNIQUE(order_id, driver_id, action)
         );
         -- v2: optional forecast cache. Recompute-on-demand is the source of
         -- truth; this table only avoids recomputing for 60 drugs on every
@@ -1675,6 +1686,34 @@ class DB:
             self.conn.execute("ALTER TABLE delivery_orders ADD COLUMN settled_cash_id INTEGER")
         if "settled_at" not in cols:
             self.conn.execute("ALTER TABLE delivery_orders ADD COLUMN settled_at TEXT DEFAULT ''")
+        self.conn.commit()
+
+    def _migrate_v7_38(self):
+        """v7.38: السواق بيشوف الطلبية ويقبلها من موبايله.
+
+        إضافي بس: عمود accepted_at على delivery_orders (وقت القبول) وجدول
+        delivery_offers (مين قبل ومين رفض). مفيش أي صف قديم اتغير، ومفيش
+        أي رقم أو حساب اتحرك — الطلبيات القديمة accepted_at فاضي وبتفضل
+        زي ما هي، والكاش لسه بيتحسب وقت التسليم.
+        """
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(delivery_orders)").fetchall()]
+        except Exception:
+            return
+        if cols and "accepted_at" not in cols:
+            self.conn.execute(
+                "ALTER TABLE delivery_orders ADD COLUMN accepted_at TEXT DEFAULT ''")
+        try:
+            self.conn.execute(
+                """CREATE TABLE IF NOT EXISTS delivery_offers (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       order_id INTEGER NOT NULL, driver_id INTEGER NOT NULL,
+                       action TEXT DEFAULT 'accepted',
+                       ip TEXT DEFAULT '', created_at TEXT DEFAULT '',
+                       UNIQUE(order_id, driver_id, action))""")
+        except Exception:
+            pass
         self.conn.commit()
 
     def _migrate_v6_82(self):
