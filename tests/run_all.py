@@ -147,7 +147,8 @@ def main():
                  "test_driver_dispatch_v738.py",
                  "test_delivery_v739.py",
                  "test_driver_branch_v740.py",
-                 "test_first_run_v741.py"):
+                 "test_first_run_v741.py",
+                 "test_tab_speed_v742.py"):
         results.append((name + " (unittest)", run(
             name + " (unittest)",
             [sys.executable, "-m", "unittest", "discover",

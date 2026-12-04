@@ -1633,7 +1633,9 @@ class SystemTabsMixin:
         l_au.addWidget(self.lbl_audit_count)
         self.txt_audit, self.txt_audit_detail = self._make_log_view(l_au, "audit")
         f.addWidget(c_au)
-        self.audit_refresh()
+        # v7.42: قراءة سجل التدقيق (آلاف الصفوف) بعد ما الصفحة تظهر،
+        # بدل ما تتأخر فتحة الإعدادات عليها.
+        QTimer.singleShot(0, self.audit_refresh)
 
         # System Log Card
         c_sy = CardWidget()
