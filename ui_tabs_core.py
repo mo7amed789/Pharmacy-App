@@ -135,9 +135,13 @@ class CoreTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("dashInner")
         outer_lay.addWidget(scroll)
 
-        tab.addWidget(TitleLabel("لوحة التحكم الرئيسية"))
-        self.lbl_dash_date = CaptionLabel("")
-        tab.addWidget(self.lbl_dash_date)
+        # v7.42: عنوان موحّد لكل الشاشات — شريط accent على اليمين + العنوان +
+        # سطر إرشاد. والتاريخ بقى في نفس سطر الإرشاد تحت العنوان.
+        _hdr, self.lbl_dash_date = ui_theme.page_header(
+            "لوحة التحكم الرئيسية",
+            "يومك في شاشة واحدة — ابدأ بالبيع أو تابع التنبيهات والوردية.",
+        )
+        tab.addWidget(_hdr)
 
         # KPI Cards — auto-fit grid: 4 per row on wide screens, fewer on narrow
         self.dash_cards = {}
@@ -159,15 +163,24 @@ class CoreTabsMixin:
         tab.addWidget(self._dash_cards_grid)
         self._apply_dash_cards_visibility()
 
-        # Quick actions bar — wraps onto extra lines instead of overflowing
+        # v7.42: شريط «ابدأ من هنا» بعد الأرقام مباشرة — أهم إجراءين في اليوم
+        # (بيع جديد + الوردية/الدرج) قبل التنبيهات والجداول، وبيعرض حالة
+        # الوردية الحالية بدل ما الكاشير يدوّر عليها في تبويب تاني.
         acts_card = CardWidget()
         acts_outer = QVBoxLayout(acts_card)
         acts_outer.setContentsMargins(14, 10, 14, 10)
+        acts_outer.setSpacing(6)
+        self.lbl_dash_shift = CaptionLabel("")
+        self.lbl_dash_shift.setWordWrap(True)
+        acts_outer.addWidget(self.lbl_dash_shift)
         acts = ui_theme.FlowRow(spacing=8)
-        acts.add(StrongBodyLabel("إجراءات سريعة:"))
+        acts.add(StrongBodyLabel("ابدأ من هنا:"))
         btn_pos = PrimaryPushButton("🛒 بيع جديد (F2)")
         btn_pos.clicked.connect(self.goto_pos)
         acts.add(btn_pos)
+        btn_shift = PushButton("🕒 ورديتي / الدرج")
+        btn_shift.clicked.connect(lambda: self.goto_tab(6))
+        acts.add(btn_shift)
         if self.is_admin:
             btn_add = PushButton("➕ إضافة دواء")
             btn_add.clicked.connect(lambda: (self.goto_tab(2), self.drug_dialog()))
@@ -216,13 +229,24 @@ class CoreTabsMixin:
         if not hasattr(self, "dash_cards"):
             return
         try:
-            self.lbl_dash_date.setText("اليوم: %s  •  اضغط على أي بطاقة للانتقال لتبويبها" % ar_date(date.today()))
+            self.lbl_dash_date.setText(
+                "اليوم: %s  •  اضغط على أي بطاقة للانتقال لتبويبها" % ar_date(date.today()))
+            if hasattr(self, "lbl_dash_shift"):
+                if getattr(self, "current_shift", None):
+                    self.lbl_dash_shift.setText(
+                        "ورديتك مفتوحة (#%d) — البيع جاهز على F2، والدرج بيتقفل من «ورديتي»."
+                        % self.current_shift["id"])
+                else:
+                    self.lbl_dash_shift.setText(
+                        "مفيش وردية مفتوحة — افتح وردية من «ورديتي» قبل أول بيع عشان الدرج يتحسب صح.")
             r = self.db.report_daily()
             low = self.db.low_stock(limit=8)
             low_count = self.db.low_stock_count()
             # v6.62: تنبيه الصلاحية على درجتين (3 و6 شهور) — عتبات لكل صيدلية
-            _exp = self.db.expiry_report()
-            exp30 = _exp["expired"] + _exp["near"]
+            # v7.41: اللوحة كانت بتبني dict لكل تشغيلة قريبة الانتهاء عشان
+            # تستخدم منهم ٣ أعداد و١٤ صف. الأعداد بقت في SQL والعيّنات بـ LIMIT.
+            _exp = self.db.expiry_dashboard()
+            exp30 = _exp["expired_count"] + _exp["near_count"]
             # v7.12: اللوحة عايزة رقم واحد بس (إجمالي البيع)، مش صف لكل
             # صنف — على ١٠٠ ألف صنف الفرق ~٢٤٠ مللي في كل تحديث.
             # v7.31: نفس النداء بيدّي عدد الأصناف كمان — الرقم ده كان بيتحسب
@@ -238,7 +262,7 @@ class CoreTabsMixin:
                 "cash": money(r["cash"]),
                 "invoices": str(r["count"]),
                 "low": str(low_count),
-                "expiry": str(len(exp30)),
+                "expiry": str(exp30),
                 "critical": crit_text,
                 "inv_value": money(ts),
             }
@@ -251,14 +275,18 @@ class CoreTabsMixin:
                 "invoices": "فواتير مسجلة اليوم",
                 "low": "أقل من الحد الأدنى — راجع المخزون",
                 "expiry": "منتهية أو تنتهي خلال %d يوم  •  و%d أخرى خلال %d يوم" % (
-                    _exp["near_days"], len(_exp["far"]), _exp["far_days"]),
+                    _exp["near_days"], _exp["far_count"], _exp["far_days"]),
                 "critical": "مخزون يكفي 3 أيام أو أقل",
                 "inv_value": "عدد الأصناف: %d" % _it["items"],
             }
             for key, card in self.dash_cards.items():
                 card.set_values(vals.get(key, "—"), subs.get(key, ""))
 
-            best = self.db.report_best_sellers()
+            # v7.41: البطاقة اسمها «الأكثر مبيعاً اليوم» لكن النداء كان من غير
+            # تاريخ، فكان بيجمّع كل الفواتير من أول يوم (~٤٦٥ مللي على ١٢٠ ألف
+            # فاتورة) في كل تحديث للوحة — والرقم المعروض كان إجمالي العمر كله.
+            # بالتاريخ بيتقرأ من فهرس اليوم في أقل من مللي.
+            best = self.db.report_best_sellers(date.today().isoformat())
             if not best:
                 ui_theme.set_table_rows(self.tree_dash_best, [("لا توجد مبيعات بعد", "—", "أنشئ أول فاتورة من الكاشير")])
             else:
@@ -462,6 +490,12 @@ class CoreTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("posInner")
         outer_lay.addWidget(scroll)
 
+        _hdr, _ = ui_theme.page_header(
+            "الكاشير — بيع سريع",
+            "امسح الباركود ثم Enter — F9 لإتمام البيع وF1 للاختصارات.",
+        )
+        tab.addWidget(_hdr)
+
         # Top barcode & search bar
         top_card = CardWidget()
         top = QHBoxLayout(top_card)
@@ -493,8 +527,6 @@ class CoreTabsMixin:
         top.addStretch(1)
 
         tab.addWidget(top_card)
-
-        tab.addWidget(CaptionLabel("F2 للانتقال للباركود  •  F9 لإتمام البيع  •  F1 للاختصارات  •  اضغط مرتين على الدواء لإضافته للفاتورة"))
 
         # Split middle area: search results + cart. A splitter so it can flip
         # to a stacked column on narrow windows (see _adapt_page_layout).
@@ -1241,6 +1273,12 @@ class CoreTabsMixin:
         outer_lay.setContentsMargins(0, 0, 0, 0)
         scroll, _inner, tab = ui_theme.make_scroll_page("invInner")
         outer_lay.addWidget(scroll)
+
+        _hdr, _ = ui_theme.page_header(
+            "المخزون والأصناف",
+            "ابحث، عدّل الأسعار، وتابع النواقص وتواريخ الانتهاء من شاشة واحدة.",
+        )
+        tab.addWidget(_hdr)
 
         top_card = CardWidget()
         top = QHBoxLayout(top_card)
@@ -2268,6 +2306,12 @@ class CoreTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("purInner")
         outer_lay.addWidget(scroll)
 
+        _hdr, _ = ui_theme.page_header(
+            "المشتريات والموردون",
+            "سجّل فاتورة المورد بالتشغيلة وتاريخ الانتهاء ليصل المخزون بالأسعار الجديدة.",
+        )
+        tab.addWidget(_hdr)
+
         top_card = CardWidget()
         top_v = QVBoxLayout(top_card)
         top_v.setContentsMargins(12, 10, 12, 10)
@@ -2770,6 +2814,12 @@ class CoreTabsMixin:
         outer_lay.setContentsMargins(0, 0, 0, 0)
         scroll, _inner, tab = ui_theme.make_scroll_page("custInner")
         outer_lay.addWidget(scroll)
+
+        _hdr, _ = ui_theme.page_header(
+            "العملاء والحسابات",
+            "ابحث عن عميل، سجّل دفعة، أو افتح كشف حسابه وسجل مشترياته.",
+        )
+        tab.addWidget(_hdr)
 
         top_card = CardWidget()
         top = QHBoxLayout(top_card)

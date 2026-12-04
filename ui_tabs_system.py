@@ -88,8 +88,11 @@ class SystemTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("mobInner")
         outer_lay.addWidget(scroll)
 
-        tab.addWidget(TitleLabel("📱 الموبايل والطباعة"))
-        tab.addWidget(CaptionLabel("نفس الواي فاي — شبكة محلية فقط."))
+        _hdr, _ = ui_theme.page_header(
+            "الموبايل والطباعة",
+            "نفس الواي فاي — شبكة محلية فقط. تابِع الطلبات واطبع فواتير الموبايل من هنا.",
+        )
+        tab.addWidget(_hdr)
 
         # Windows Hotspot Card
         hcard = CardWidget()
@@ -1215,7 +1218,11 @@ class SystemTabsMixin:
         outer_lay.addWidget(scroll)
         self._settings_layout = f
 
-        f.addWidget(TitleLabel("إعدادات النظام"))
+        _hdr, _ = ui_theme.page_header(
+            "إعدادات النظام",
+            "بيانات الصيدلية، المظهر والخط، الطباعة، المستخدمون، النسخ الاحتياطي والتحديثات.",
+        )
+        f.addWidget(_hdr)
 
         # Pharmacy Identity
         c_ph = CardWidget()

@@ -88,6 +88,12 @@ class OpsTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("repInner")
         outer_lay.addWidget(scroll)
 
+        _hdr, _ = ui_theme.page_header(
+            "التقارير والفواتير",
+            "اختر اليوم واعرض تقريره، أو افتح كل الفواتير والمرتجعات والتصدير.",
+        )
+        tab.addWidget(_hdr)
+
         top_card = CardWidget()
         top = QHBoxLayout(top_card)
         top.setContentsMargins(12, 10, 12, 10)
@@ -1813,6 +1819,12 @@ class OpsTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("cashInner")
         outer_lay.addWidget(scroll)
 
+        _hdr, _ = ui_theme.page_header(
+            "الخزنة والورديات",
+            "افتح ورديتك، تابع المبيعات النقدية، واقفل الدرج بعد العدّ.",
+        )
+        tab.addWidget(_hdr)
+
         shift_card = CardWidget()
         sc_lay = QVBoxLayout(shift_card)
         sc_lay.setContentsMargins(14, 12, 14, 12)
@@ -2103,6 +2115,12 @@ class OpsTabsMixin:
         outer_lay.setContentsMargins(0, 0, 0, 0)
         scroll, _inner, tab = ui_theme.make_scroll_page("aiInner")
         outer_lay.addWidget(scroll)
+
+        _hdr, _ = ui_theme.page_header(
+            "التنبؤ الذكي",
+            "توقّع الطلب لكل صنف حسب حركته، واستعد قبل ما يخلص.",
+        )
+        tab.addWidget(_hdr)
 
         self.ai_reorder = []
         self.ai_expiry = []

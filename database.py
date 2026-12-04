@@ -677,6 +677,7 @@ class DB:
         self._migrate_v7_20()
         self._migrate_v7_38()
         self._migrate_v7_40()
+        self._migrate_v7_41()
         self._check_schema_version()
 
     def _read_schema_version(self):
@@ -1747,6 +1748,44 @@ class DB:
         except Exception:
             pass
         self.conn.commit()
+
+    def _migrate_v7_41(self):
+        """v7.41: فهارس المسارات الساخنة في الواجهة — فهارس بس، بلا أي
+        تغيير في البيانات أو الأرقام.
+
+        * sales(printed_at) جزئي على فواتير الموبايل المكتملة: عدّاد «غير
+          مطبوعة» بيتنفّذ كل ٣ ثوانٍ من خيط الواجهة (main._live_tick)، وكان
+          بيمسح جدول sales كله — ١٣ مللي على ١٢٠ ألف فاتورة وبيكبر مع كل
+          فاتورة جديدة. بالفهرس بقى ١ مللي.
+        * batches(expiry) جزئي على الكميات الموجودة: تنبيه الصلاحية بيتنادى
+          في كل تحديث للوحة، وكان بيمسح كل التشغيلات ويرتّبها في temp B-tree
+          حتى لما مفيش ولا تشغيلة قريبة الانتهاء. على كتالوج فيه نسبة قليلة
+          قريبة الانتهاء الوقت بقى صفر تقريباً.
+        * delivery_reservations(drug_id): قائمة النواقص بتحسب المحجوز لكل
+          صنف؛ من غير الفهرس ده كل صنف بيمسح جدول الحجوزات كله.
+        """
+        try:
+            tables = {r[0] for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            have = {r[0] for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+            wanted = [
+                ("sales", "idx_sales_mobile_unprinted",
+                 "CREATE INDEX IF NOT EXISTS idx_sales_mobile_unprinted "
+                 "ON sales(printed_at) WHERE source='mobile' AND status='completed'"),
+                ("batches", "idx_batches_expiry_live",
+                 "CREATE INDEX IF NOT EXISTS idx_batches_expiry_live "
+                 "ON batches(expiry) WHERE qty_units>0"),
+                ("delivery_reservations", "idx_delivery_res_drug",
+                 "CREATE INDEX IF NOT EXISTS idx_delivery_res_drug "
+                 "ON delivery_reservations(drug_id)"),
+            ]
+            for table, name, sql in wanted:
+                if table in tables and name not in have:
+                    self.conn.execute(sql)
+            self.conn.commit()
+        except Exception:
+            pass
 
     def _migrate_v6_82(self):
         """v6.82: كود السواق بيتخزن hash بدل النص (6 أرقام للأكواد الجديدة).
@@ -3514,6 +3553,51 @@ class DB:
             else:
                 out["far"].append(b)
         return out
+
+    def expiry_dashboard(self, near_days=None, far_days=None, samples=(4, 6, 4)):
+        """v7.41: أرقام الصلاحية للوحة البداية + عيّنة صغيرة من كل درجة.
+
+        expiry_report() بتبني dict لكل تشغيلة قريبة الانتهاء عشان اللوحة
+        تستخدم منهم ٣ أعداد و١٤ صف — على كتالوج كبير ده آلاف الصفوف بتتبني
+        وتترمي في كل تحديث للوحة. هنا الأعداد بتتحسب في SQL، والعيّنات
+        بتيجي بـ LIMIT من فهرس الصلاحية. نفس مفاتيح expiry_report (زائد
+        *_count)، فالعرض ما اتغيرش.
+        """
+        if near_days is None or far_days is None:
+            _n, _f = self.expiry_alert_days()
+            near_days = near_days if near_days is not None else _n
+            far_days = far_days if far_days is not None else _f
+        today = date.today().isoformat()
+        near_limit = (date.today() + timedelta(days=int(near_days))).isoformat()
+        far_limit = (date.today() + timedelta(days=int(far_days))).isoformat()
+        row = self.conn.execute(
+            "SELECT SUM(CASE WHEN b.expiry<? THEN 1 ELSE 0 END) expired,\n"
+            " SUM(CASE WHEN b.expiry>=? AND b.expiry<=? THEN 1 ELSE 0 END) near,\n"
+            " SUM(CASE WHEN b.expiry>? AND b.expiry<=? THEN 1 ELSE 0 END) far\n"
+            " FROM batches b WHERE b.qty_units>0 AND b.expiry<>''" + self._bsql("b."),
+            (today, today, near_limit, near_limit, far_limit)).fetchone()
+        counts = [int(row["expired"] or 0), int(row["near"] or 0), int(row["far"] or 0)]
+
+        def sample(where, params, count):
+            if count <= 0:
+                return []
+            rows = self.conn.execute(
+                "SELECT b.*, d.trade_en, d.trade_ar FROM batches b\n"
+                " JOIN drugs d ON d.id=b.drug_id\n"
+                " WHERE b.qty_units>0 AND b.expiry<>''" + self._bsql("b.")
+                + " AND " + where + " ORDER BY b.expiry ASC LIMIT ?",
+                tuple(params) + (int(count),)).fetchall()
+            return [dict(r) for r in rows]
+
+        return {
+            "expired": sample("b.expiry<?", (today,), min(counts[0], samples[0])),
+            "near": sample("b.expiry>=? AND b.expiry<=?", (today, near_limit),
+                          min(counts[1], samples[1])),
+            "far": sample("b.expiry>? AND b.expiry<=?", (near_limit, far_limit),
+                         min(counts[2], samples[2])),
+            "expired_count": counts[0], "near_count": counts[1], "far_count": counts[2],
+            "near_days": int(near_days), "far_days": int(far_days),
+        }
 
     def near_expiry(self, days=90):
         limit = (date.today() + timedelta(days=days)).isoformat()

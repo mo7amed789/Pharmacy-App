@@ -36,6 +36,12 @@ class DeliveryTabsMixin:
         scroll, _inner, tab = ui_theme.make_scroll_page("dlvInner")
         outer_lay.addWidget(scroll)
 
+        _hdr, _ = ui_theme.page_header(
+            "الدليفري",
+            "طلبات جديدة ← تحضير ← خروج ← تسليم، وكل طلب ليه إيصاله.",
+        )
+        tab.addWidget(_hdr)
+
         # ---------- الطلبات
         top_card = CardWidget()
         top = QHBoxLayout(top_card)

@@ -46,7 +46,10 @@ from qfluentwidgets import (
 
 FONT_FAMILY = "Segoe UI"
 # Arabic-first stack: purpose-built Arabic UI faces when installed, then the
-# Windows Arabic-capable system UI fonts.
+# Windows Arabic-capable system UI fonts.  The whole tuple is handed to
+# QFont.setFamilies() so a missing face falls through to the next one instead
+# of dropping Arabic glyphs.  Arabic shaping itself is done by Qt's HarfBuzz
+# engine, so the only thing the font has to do is cover the Arabic block.
 FONT_FAMILIES_PREFERRED = (
     "Cairo",
     "Tajawal",
@@ -57,6 +60,7 @@ FONT_FAMILIES_PREFERRED = (
     "Segoe UI Variable",
     "Segoe UI",
     "Tahoma",
+    "Arial",
     "DejaVu Sans",
 )
 _resolved_family = None
@@ -115,7 +119,7 @@ DARK = {
     "header_bg2": "#082B2A",
     "header_fg": "#FFFFFF",
     "text": "#F2F2F2",
-    "muted": "#A9A9A9",
+    "muted": "#B8B8B8",
     "accent": "#14B8A6",
     "accent_hover": "#2DD4BF",
     "success": "#34D399",
@@ -127,7 +131,7 @@ DARK = {
     "info": "#60A5FA",
     "info_bg": "#0B1E3D",
     "input_bg": "#3A3A3A",
-    "border": "#454545",
+    "border": "#4B4B4B",
     "row_alt": "#323232",
     "row_bg": "#2C2C2C",
     "selected_bg": "#3B4C5E",
@@ -181,6 +185,15 @@ def resolve_font_family():
     return fam
 
 
+def font_fallbacks(family=None):
+    """Ordered family list: the resolved UI face first, then the Arabic-capable
+    fallbacks.  Handing the whole list to QFont.setFamilies() keeps Latin text
+    on the UI face while Arabic still renders even if the first face has no
+    Arabic coverage."""
+    first = family or resolve_font_family()
+    return [first] + [c for c in FONT_FAMILIES_PREFERRED if c != first]
+
+
 def set_font_scale(delta):
     global FONT_DELTA
     try:
@@ -221,8 +234,19 @@ def app_icon():
 
 
 def qfont(size=10, bold=False, family=None):
-    """Return a configured QFont honoring current FONT_DELTA."""
-    f = QFont(family or resolve_font_family(), max(8, int(size) + FONT_DELTA))
+    """Return a configured QFont honoring current FONT_DELTA.
+
+    v7.41: the whole Arabic-first family list is attached, not just the first
+    installed face, and kerning stays on so Arabic ligatures/shaping are not
+    disturbed by the theme.
+    """
+    fam = family or resolve_font_family()
+    f = QFont(fam, max(8, int(size) + FONT_DELTA))
+    try:
+        f.setFamilies(font_fallbacks(fam))
+    except Exception:
+        pass
+    f.setKerning(True)
     if bold:
         f.setBold(True)
     return f
@@ -388,6 +412,11 @@ def apply_qt_theme(app, theme_name="dark", accent="teal", font_scale=0, lazy=Tru
         try:
             app.setLayoutDirection(Qt.RightToLeft)
             f = QFont(fam, 10 + FONT_DELTA)
+            try:
+                f.setFamilies(font_fallbacks(fam))
+            except Exception:
+                pass
+            f.setKerning(True)
             f.setStyleStrategy(QFont.PreferAntialias)
             app.setFont(f)
         except Exception:
@@ -438,6 +467,83 @@ def window_qss(theme_name=None, accent=None):
     QPushButton, PushButton, PrimaryPushButton {{
         text-align: center;
     }}
+    /* v7.42: عناصر Qt الخام (مش من Fluent). في الوضع الداكن كان نص الـ
+       radio والقوائم والشجرة بياخد لون الـ palette الفاتح (أسود تقريباً)
+       على خلفية داكنة، فالنص يختفي. الألوان هنا صريحة من الثيم الحالي. */
+    QRadioButton {{
+        color: {p["text"]};
+        background: transparent;
+        spacing: 8px;
+    }}
+    QRadioButton:disabled {{
+        color: {p["muted"]};
+    }}
+    QRadioButton::indicator {{
+        width: 16px;
+        height: 16px;
+    }}
+    QListWidget {{
+        background-color: {p["card_bg"]};
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-radius: 8px;
+        padding: 4px;
+        outline: 0;
+        selection-background-color: {p["selected_bg"]};
+        selection-color: {p["text"]};
+    }}
+    QListWidget::item {{
+        padding: 4px 6px;
+        border-radius: 4px;
+    }}
+    QListWidget::item:selected {{
+        background-color: {p["selected_bg"]};
+        color: {p["text"]};
+    }}
+    QTreeWidget {{
+        background-color: {p["card_bg"]};
+        alternate-background-color: {p["row_alt"]};
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-radius: 8px;
+    }}
+    QTreeWidget::item {{
+        padding: 3px;
+    }}
+    QTreeWidget::item:selected {{
+        background-color: {p["selected_bg"]};
+        color: {p["text"]};
+    }}
+    QTreeWidget QHeaderView::section {{
+        background-color: {p["row_alt"]};
+        color: {p["text"]};
+        border: none;
+        border-bottom: 1px solid {p["border"]};
+        padding: 5px 6px;
+    }}
+    QGroupBox {{
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-radius: 8px;
+        margin-top: 10px;
+        padding-top: 6px;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        left: 10px;
+        padding: 0 4px;
+    }}
+    QProgressBar {{
+        background-color: {p["row_alt"]};
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-radius: 6px;
+        text-align: center;
+    }}
+    QProgressBar::chunk {{
+        background-color: {p["accent"]};
+        border-radius: 5px;
+    }}
     """
 
 
@@ -447,6 +553,53 @@ def make_separator():
     sep.setProperty("separator", "true")
     sep.setFixedHeight(1)
     return sep
+
+
+def page_header(title, caption=""):
+    """A consistent Fluent Arabic page header (v7.42).
+
+    Every screen opens with the same block: a thin accent bar on the RIGHT,
+    the page title, and one muted line of guidance underneath.  The header is
+    built in an RTL row so the title starts at the same edge on every page,
+    and it returns the caption label so a page can update it later (today's
+    date, counters, shift state).
+
+    Returns (header_widget, caption_label).
+    """
+    p = palette()
+    box = QWidget()
+    box.setLayoutDirection(Qt.RightToLeft)
+    row = QHBoxLayout(box)
+    row.setContentsMargins(2, 0, 2, 2)
+    row.setSpacing(10)
+
+    bar = QFrame(box)
+    bar.setFixedWidth(4)
+    bar.setMinimumHeight(42)
+    bar.setStyleSheet(
+        "background-color: %s; border: none; border-radius: 2px;" % p["accent"]
+    )
+    row.addWidget(bar)
+
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(2)
+
+    lbl_title = TitleLabel(str(title), box)
+    lbl_title.setWordWrap(True)
+    lbl_title.setLayoutDirection(Qt.RightToLeft)
+    lbl_title.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+    col.addWidget(lbl_title)
+
+    lbl_cap = CaptionLabel(str(caption or ""), box)
+    lbl_cap.setWordWrap(True)
+    lbl_cap.setLayoutDirection(Qt.RightToLeft)
+    lbl_cap.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+    lbl_cap.setVisible(bool(str(caption or "").strip()))
+    col.addWidget(lbl_cap)
+
+    row.addLayout(col, 1)
+    return box, lbl_cap
 
 
 def make_scroll_page(object_name="page"):
@@ -504,6 +657,14 @@ class FlowRow(QWidget):
         self._items.append(widget)
         widget.setParent(self)
         widget.setMinimumWidth(0)
+        # v7.42: خانة البحث/الباركود في صف بيلف كانت بتتصغّر لأقل من 100px
+        # (الصف بيلغي الـ stretch)، فالمستخدم مش شايف اللي بيكتبه. بنحط حد
+        # أدنى مقروء للخانات، والصف بيلف بدل ما يضغطها.
+        try:
+            if isinstance(widget, QLineEdit):
+                widget.setMinimumWidth(220)
+        except Exception:
+            pass
         self._reflow(force=True)
         return widget
 
@@ -1389,7 +1550,12 @@ def install_text_fit(root):
                 # v6.47: كل عنوان رئيسي أو عنوان قسم على اليمين في كل الشاشات
                 if isinstance(w, (TitleLabel, SubtitleLabel, StrongBodyLabel)):
                     try:
-                        w.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                        # v7.42: AlignRight لوحده بيتقلب شمال جوّه صفحة RTL
+                        # (Qt بيعكس المحاذاة النسبية)، فعناوين الإعدادات
+                        # والموبايل كانت بتطلع على الشمال. Absolute بيقفل
+                        # المحاذاة على اليمين في أي اتجاه للصفحة.
+                        w.setLayoutDirection(Qt.RightToLeft)
+                        w.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
                     except Exception:
                         pass
                 # نص فاضي أو ظاهر كامل = بدون tooltip إطلاقاً
@@ -1560,8 +1726,14 @@ def direction_for_text(text):
 
 
 def alignment_for_text(text, vertical_center=True):
-    """Absolute alignment: Arabic starts on the right, English on the left."""
-    flags = Qt.AlignRight if has_rtl_text(text) else Qt.AlignLeft
+    """Absolute alignment: Arabic starts on the right, English on the left.
+
+    v7.42: AlignAbsolute is part of the result, not something the caller adds.
+    Without it Qt mirrors AlignRight inside an RTL page and the Arabic label
+    ends up on the LEFT — which is how the settings field labels and the
+    sub-headings were showing up on the wrong edge.
+    """
+    flags = (Qt.AlignRight if has_rtl_text(text) else Qt.AlignLeft) | Qt.AlignAbsolute
     if vertical_center:
         flags |= Qt.AlignVCenter
     return flags
