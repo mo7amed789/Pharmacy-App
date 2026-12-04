@@ -156,10 +156,19 @@ class ResetScriptTest(unittest.TestCase):
         db.create_user("منى", "staff-password-1", "cashier", "منى", None)
         db.close()
 
+    def _env(self):
+        # v7.43: ويندوز بيفك ترميز المخرجات بـ cp1252، والرسائل عربية —
+        # بنثبت UTF-8 للطفل والأب مع بعض بدل ما السكربت يقع أو النص يتلخبط.
+        import os
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        return env
+
     def _run(self, *args, stdin_text=None):
         return subprocess.run(
             [sys.executable, self.SCRIPT, "--db", self.path] + list(args),
             cwd=APP, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=self._env(),
             input=stdin_text if stdin_text is not None else "",
             timeout=180)
 
@@ -200,7 +209,8 @@ class ResetScriptTest(unittest.TestCase):
         res = subprocess.run(
             [sys.executable, self.SCRIPT, "--db",
              os.path.join(self.dir, "nope.db"), "--yes"],
-            cwd=APP, capture_output=True, text=True, timeout=120)
+            cwd=APP, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=self._env(), timeout=120)
         self.assertEqual(res.returncode, 2)
         self.assertIn("مش لاقي", res.stdout)
         self.assertIn("nope.db", res.stdout)

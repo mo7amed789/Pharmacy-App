@@ -29,6 +29,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+# v7.43: طبع العربي على ويندوز كان بيوقع السكربت بـ UnicodeEncodeError على
+# كونسول cp1252 (أو أي pipe مش UTF-8) قبل ما يعمل أي حاجة — يعني أداة
+# الاستعادة نفسها كانت بتفشل. بنفرض UTF-8 على المخرجات، واللي مش بيتطبع
+# بيتحول لعلامة بدل ما يوقف السكربت.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 BAR = "=" * 58
 
 
