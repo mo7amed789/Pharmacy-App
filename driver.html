@@ -72,6 +72,12 @@
   </div>
 
   <div id="board" style="display:none">
+    <div id="shiftCard" class="card">
+      <div class="big" id="shiftTitle">مش في شيفت</div>
+      <div class="tag" id="shiftSub">ابدأ الشيفت عشان الطلبات توصلك.</div>
+      <button id="shiftBtn">ابدأ الشيفت</button>
+    </div>
+
     <h2>طلبات جديدة <span class="tag" id="offerCount"></span></h2>
     <div id="offers"><div class="empty">مفيش طلبات جديدة دلوقتي.</div></div>
 
@@ -105,6 +111,7 @@
   var audioCtx = null;
   var soundOn = false;
   var failCount = 0;
+  var inShift = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var offersEl = $("offers"), mineEl = $("mine"), netEl = $("net");
@@ -265,15 +272,30 @@
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); });
   }
 
+  function renderShift(j) {
+    inShift = !!j.on_shift;
+    $("shiftTitle").textContent = inShift ? "في شيفت" : "مش في شيفت";
+    var since = String(j.shift_since || "").slice(11, 16);
+    $("shiftSub").textContent = inShift
+      ? ("الطلبات بتوصلك" + (j.branch ? " — فرع " + j.branch : "")
+         + (since ? " · بدأت " + since : ""))
+      : "ابدأ الشيفت عشان الطلبات توصلك — من غير شيفت مفيش طلبات بتوصل.";
+    $("shiftBtn").textContent = inShift ? "اقفل الشيفت" : "ابدأ الشيفت";
+    $("shiftBtn").className = inShift ? "ghost" : "";
+  }
+
   function render(j) {
     var offers = j.offers || [];
     var mine = j.mine || [];
+    renderShift(j);
     $("offerCount").textContent = offers.length ? "(" + offers.length + ")" : "";
     $("mineCount").textContent = mine.length ? "(" + mine.length + ")" : "";
 
     while (offersEl.firstChild) { offersEl.removeChild(offersEl.firstChild); }
     if (!offers.length) {
-      offersEl.appendChild(el("div", "empty", "مفيش طلبات جديدة دلوقتي."));
+      offersEl.appendChild(el("div", "empty", inShift
+        ? "مفيش طلبات جديدة دلوقتي."
+        : "ابدأ الشيفت عشان الطلبات توصلك."));
     } else {
       offers.forEach(function (o) {
         var c = card(o, "new");
@@ -337,6 +359,33 @@
     });
   }
 
+  function shift(action, btn) {
+    if (btn) { btn.disabled = true; }
+    fetch("/api/driver/shift", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: action, code: code })
+    }).then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, j: j }; });
+    }).then(function (res) {
+      if (btn) { btn.disabled = false; }
+      var j = res.j || {};
+      if (res.ok && j.ok) {
+        show("good", action === "end" ? "قفلت الشيفت" : "بدأت الشيفت", [
+          ["الحالة", j.on_shift ? "في شيفت" : "مش في شيفت"],
+          ["الفرع", j.branch || "—"]
+        ]);
+        render(j);
+        poll();
+      } else {
+        show("err", j.error || "مش عارف أغيّر الشيفت — جرّب تاني", []);
+      }
+    }).catch(function () {
+      if (btn) { btn.disabled = false; }
+      show("err", "مفيش اتصال بالصيدلية — اتأكد إنك على شبكتها", []);
+    });
+  }
+
   function poll() {
     if (!code) { return; }
     getBoard().then(function (res) {
@@ -393,6 +442,10 @@
   $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") { $("enter").click(); } });
 
   $("logout").addEventListener("click", signOut);
+
+  $("shiftBtn").addEventListener("click", function () {
+    shift(inShift ? "end" : "start", $("shiftBtn"));
+  });
 
   $("beep").addEventListener("click", function () {
     soundOn = true;

@@ -96,6 +96,8 @@ class DeliveryTabsMixin:
         b_code.clicked.connect(self.dlv_change_code)
         b_float = PushButton("💰 العهدة")
         b_float.clicked.connect(self.dlv_set_float)
+        b_branch = PushButton("🏥 الفرع")
+        b_branch.clicked.connect(self.dlv_set_driver_branch)
         b_act = PushButton("⏸ إيقاف / تشغيل")
         b_act.clicked.connect(self.dlv_toggle_active)
         b_settle = PushButton("🧾 تسوية كاش السواق")
@@ -103,7 +105,7 @@ class DeliveryTabsMixin:
         b_ack = PushButton("✔ بلّغت السواقين")
         b_ack.clicked.connect(self.dlv_ack_reissued)
         head.addStretch(1)
-        for b in (b_add, b_code, b_float, b_act, b_settle, b_ack):
+        for b in (b_add, b_code, b_branch, b_float, b_act, b_settle, b_ack):
             head.addWidget(b)
         drv.addLayout(head)
         self.lbl_drv_note = CaptionLabel(
@@ -115,8 +117,9 @@ class DeliveryTabsMixin:
         self.tree_drv = TableWidget()
         ui_theme.configure_table(
             self.tree_drv, ("#", "الاسم الحقيقي", "الاسم المستعار", "الموبايل",
-                            "الكود", "العهدة", "الحالة"),
-            (45, 150, 120, 140, 65, 110, 110), stretch_cols=(1,), min_height=200)
+                            "الفرع", "الكود", "العهدة", "الشيفت", "الحالة"),
+            (45, 150, 130, 130, 135, 100, 95, 95, 95),
+            stretch_cols=(1,), min_height=200)
         drv.addWidget(self.tree_drv, 1)
         tab.addWidget(drv_card)
 
@@ -252,6 +255,15 @@ class DeliveryTabsMixin:
                 if summ["late"]:
                     extra += " · ⚠ %d عدّت %d دقايق — كلّم السواقين" % (
                         summ["late"], summ["warn_min"])
+                # v7.40: الطلبيه بتروح لسواقين فرعها اللي في شيفت — لو مفيش
+                # حد في شيفت أو الطلبيه من غير فرع، الصيدلي لازم يعرف السبب.
+                if summ.get("no_branch"):
+                    extra += " · ⚠ %d بدون فرع — مش بتوصل لسواقين" % summ["no_branch"]
+                try:
+                    if not delivery.shift_summary(self.db):
+                        extra += " · ⚠ مفيش سواق في شيفت — الطلبات مش بتوصل لحد"
+                except Exception:
+                    pass
             self.lbl_dlv_count.setText("%d طلبية%s" % (len(out), extra))
         self.dlv_refresh_drivers()
 
@@ -296,7 +308,8 @@ class DeliveryTabsMixin:
         if hasattr(self, "lbl_drv_note"):
             base = ("الاسم المستعار هو اللي بيظهر في الفواتير والتقارير. الكود ٦ أرقام "
                     "وبيتكتب كل مرة السواق يستلم طلبية — بيتعرض مرة واحدة وقت ما بيتولد "
-                    "أو يتغير، ومبيتخزنش كنص. تغييره بيوقف القديم على طول.")
+                    "أو يتغير، ومبيتخزنش كنص. تغييره بيوقف القديم على طول. "
+                    "الطلبيه بتوصل لسواقين فرعها اللي في شيفت بس.")
             if refusals:
                 base = refusals + "\n" + base
             if reissued:
@@ -309,9 +322,13 @@ class DeliveryTabsMixin:
                 self.lbl_drv_note.setText(base)
         ui_theme.set_table_rows(self.tree_drv, [
             (d["id"], d["full_name"], d["alias"] or "—", d["phone"] or "",
+             delivery.branch_name(
+                 self.db, delivery.effective_branch(self.db, d.get("branch_id")))
+             or "غير معيّن",
              ("•••• قديم" if d.get("code_legacy") else "••••••")
              if (d.get("code_hash") or "") else "—",
              money(d["cash_float"]),
+             "في شيفت" if delivery.on_shift(self.db, d["id"]) else "—",
              "شغّال" if d["active"] else "موقوف")
             for d in rows])
 
@@ -360,6 +377,19 @@ class DeliveryTabsMixin:
             e = LineEdit()
             lay.addWidget(e)
             ents[key] = e
+        # v7.40: الطلبيه بتروح لسواقين فرعها بس
+        lay.addWidget(CaptionLabel("فرع السواق"))
+        cb_branch = ComboBox()
+        brs = []
+        try:
+            brs = self.db.list_branches(active_only=True)
+        except Exception:
+            brs = []
+        if len(brs) > 1:
+            cb_branch.addItem("غير معيّن", userData=None)
+        for b in brs:
+            cb_branch.addItem(b["name"], userData=int(b["id"]))
+        lay.addWidget(cb_branch)
 
         def save():
             try:
@@ -367,7 +397,8 @@ class DeliveryTabsMixin:
                 did, new_code = delivery.add_driver_with_code(
                     self.db, ents["full_name"].text(), ents["alias"].text(),
                     ents["phone"].text(), safe_float(ents["cash_float"].text()),
-                    code=code or None, user=self.username)
+                    code=code or None, user=self.username,
+                    branch_id=cb_branch.currentData())
             except ValueError as e:
                 self._dlv_err(str(e))
                 return
@@ -428,6 +459,39 @@ class DeliveryTabsMixin:
         if hasattr(self.db, "audit"):
             self.db.audit(self.username, "delivery_driver_float",
                           "%s=%.2f" % (d["full_name"], val))
+        self.dlv_refresh_drivers()
+
+    def dlv_set_driver_branch(self):
+        """v7.40: فرع السواق — الطلبيه بتروح لسواقين فرعها اللي في شيفت بس."""
+        d = self._dlv_selected_driver()
+        if not d:
+            return
+        try:
+            rows = self.db.list_branches(active_only=True)
+        except Exception:
+            rows = []
+        if not rows:
+            self._dlv_info("مفيش فروع متعرّفة — الفرع بيتعمل من شاشة الفروع.")
+            return
+        names = ["غير معيّن"] + [b["name"] for b in rows]
+        cur = 0
+        cb = delivery.effective_branch(self.db, d.get("branch_id"))
+        for i, b in enumerate(rows, start=1):
+            if cb is not None and int(b["id"]) == int(cb):
+                cur = i
+        name, ok = QInputDialog.getItem(
+            self, "فرع السواق",
+            "فرع %s (الطلبيه بتروح لسواقين فرعها بس):"
+            % (delivery.display_name(d) or d.get("full_name") or ""),
+            names, cur, False)
+        if not ok or not name:
+            return
+        bid = None if name == "غير معيّن" else rows[names.index(name) - 1]["id"]
+        try:
+            delivery.set_driver_branch(self.db, d["id"], bid, user=self.username)
+        except ValueError as e:
+            self._dlv_err(str(e))
+            return
         self.dlv_refresh_drivers()
 
     def dlv_toggle_active(self):

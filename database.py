@@ -676,6 +676,7 @@ class DB:
         self._migrate_v7_18()
         self._migrate_v7_20()
         self._migrate_v7_38()
+        self._migrate_v7_40()
         self._check_schema_version()
 
     def _read_schema_version(self):
@@ -868,6 +869,7 @@ class DB:
             full_name TEXT NOT NULL, alias TEXT DEFAULT '',
             phone TEXT DEFAULT '', code TEXT DEFAULT '',
             cash_float REAL DEFAULT 0, active INTEGER DEFAULT 1,
+            branch_id INTEGER,
             notes TEXT DEFAULT '', created_at TEXT DEFAULT '',
             code_changed_at TEXT DEFAULT ''
         );
@@ -1712,6 +1714,36 @@ class DB:
                        action TEXT DEFAULT 'accepted',
                        ip TEXT DEFAULT '', created_at TEXT DEFAULT '',
                        UNIQUE(order_id, driver_id, action))""")
+        except Exception:
+            pass
+        self.conn.commit()
+
+    def _migrate_v7_40(self):
+        """v7.40: الطلبية بتروح لسواق فرعها اللي في شيفت بس.
+
+        إضافي بس: عمود branch_id على delivery_drivers (فرع السواق، NULL =
+        لسه ما اتعيّنش) وجدول delivery_driver_shifts (شيفت السواق: بدأ/قفل).
+        مفيش صف قديم اتغيّر ومفيش رقم اتحرك: سواق من غير فرع بياخد طلبيات
+        الفرع الوحيد لو الصيدلية على فرع واحد، وبيبان «غير معيّن» في الشاشة.
+        """
+        try:
+            cols = [r[1] for r in self.conn.execute(
+                "PRAGMA table_info(delivery_drivers)").fetchall()]
+        except Exception:
+            cols = []
+        try:
+            if cols and "branch_id" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE delivery_drivers ADD COLUMN branch_id INTEGER")
+            self.conn.execute(
+                """CREATE TABLE IF NOT EXISTS delivery_driver_shifts (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       driver_id INTEGER NOT NULL, branch_id INTEGER,
+                       started_at TEXT DEFAULT '', ended_at TEXT DEFAULT '',
+                       start_ip TEXT DEFAULT '', end_ip TEXT DEFAULT '')""")
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_driver_shifts_open"
+                " ON delivery_driver_shifts(driver_id, ended_at)")
         except Exception:
             pass
         self.conn.commit()

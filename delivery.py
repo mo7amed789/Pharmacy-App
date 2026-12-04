@@ -147,16 +147,16 @@ def _set_code(db, driver_id, code):
 
 
 def add_driver(db, full_name, alias="", phone="", cash_float=0.0,
-               code=None, user="", notes=""):
+               code=None, user="", notes="", branch_id=None):
     """إضافة سواق. الكود بيتولد 6 أرقام لو مش متحدد، وبيتخزن hash بس."""
     did, _code = add_driver_with_code(db, full_name, alias=alias, phone=phone,
                                       cash_float=cash_float, code=code,
-                                      user=user, notes=notes)
+                                      user=user, notes=notes, branch_id=branch_id)
     return did
 
 
 def add_driver_with_code(db, full_name, alias="", phone="", cash_float=0.0,
-                         code=None, user="", notes=""):
+                         code=None, user="", notes="", branch_id=None):
     """زي add_driver بس بترجع (id, الكود الجديد) — الكود بيتعرض مرة واحدة."""
     full_name = (full_name or "").strip()
     if not full_name:
@@ -169,10 +169,11 @@ def add_driver_with_code(db, full_name, alias="", phone="", cash_float=0.0,
     cur = db.conn.execute(
         """INSERT INTO delivery_drivers
            (full_name, alias, phone, code, cash_float, active, notes,
-            created_at, code_changed_at)
-           VALUES (?,?,?,'',?,1,?,?,?)""",
+            created_at, code_changed_at, branch_id)
+           VALUES (?,?,?,'',?,1,?,?,?,?)""",
         (full_name, (alias or "").strip(), (phone or "").strip(),
-         float(cash_float or 0), (notes or "").strip(), _now(), _now()))
+         float(cash_float or 0), (notes or "").strip(), _now(), _now(),
+         (int(branch_id) if branch_id not in (None, "", 0, "0") else None)))
     db.conn.commit()
     did = cur.lastrowid
     _set_code(db, did, code)
@@ -248,6 +249,139 @@ def display_name(driver):
     return (driver.get("alias") or "").strip() or (driver.get("full_name") or "").strip()
 
 
+# ------------------------------------------------ v7.40: فرع السواق وشيفته
+def _active_branch_ids(db):
+    try:
+        return [int(r[0]) for r in db.conn.execute(
+            "SELECT id FROM branches WHERE active=1 ORDER BY id").fetchall()]
+    except Exception:
+        return []
+
+
+def effective_branch(db, branch_id):
+    """الفرع الفعلي لطلبية أو لسواق. NULL معناها «لسه ما اتعيّنش».
+
+    لو الصيدلية على فرع واحد شغّال، NULL بتتحسب الفرع ده، فالصيدلية اللي
+    على فرع واحد تفضل شغالة زي ما هي من غير أي إعداد. لو فيه أكتر من فرع،
+    NULL بتفضل NULL: مش هتاخد طلبيات لحد ما الصيدلي يعيّن الفرع.
+    """
+    try:
+        if branch_id is not None and int(branch_id) > 0:
+            return int(branch_id)
+    except (TypeError, ValueError):
+        pass
+    act = _active_branch_ids(db)
+    return act[0] if len(act) == 1 else None
+
+
+def branch_name(db, branch_id):
+    if branch_id is None:
+        return ""
+    try:
+        r = db.conn.execute("SELECT name FROM branches WHERE id=?",
+                            (int(branch_id),)).fetchone()
+    except Exception:
+        return ""
+    return str(r["name"] or "") if r else ""
+
+
+def set_driver_branch(db, driver_id, branch_id, user=""):
+    """فرع السواق. الطلبية بتروح لسواق فرعها بس — مش لأي سواق شغّال."""
+    d = get_driver(db, driver_id)
+    if not d:
+        raise ValueError("السواق مش موجود")
+    bid = None
+    if branch_id not in (None, "", 0, "0"):
+        try:
+            bid = int(branch_id)
+        except (TypeError, ValueError):
+            raise ValueError("الفرع غير معروف")
+        if not branch_name(db, bid):
+            raise ValueError("الفرع غير موجود")
+    db.conn.execute("UPDATE delivery_drivers SET branch_id=? WHERE id=?",
+                    (bid, driver_id))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or "", "delivery_driver_branch",
+                 "%s -> %s" % (display_name(d) or driver_id,
+                               branch_name(db, bid) or "غير معيّن"))
+    return bid
+
+
+def same_branch(db, driver_branch, order_branch):
+    """هل فرع السواق هو فرع الطلبية؟ (شوف effective_branch للاستثناء)"""
+    dbid = effective_branch(db, driver_branch)
+    obid = effective_branch(db, order_branch)
+    if dbid is None and obid is None:
+        # مفيش فرع متعيّن على أي من الاتنين: مسموح بس لو مفيش تقسيم فروع أصلاً
+        return len(_active_branch_ids(db)) <= 1
+    return dbid is not None and dbid == obid
+
+
+def driver_shift(db, driver_id):
+    """الشيفت المفتوح للسواق دلوقتي، أو None لو مش في شيفت."""
+    if not driver_id:
+        return None
+    try:
+        r = db.conn.execute(
+            "SELECT * FROM delivery_driver_shifts WHERE driver_id=?"
+            " AND COALESCE(ended_at,'')='' ORDER BY id DESC LIMIT 1",
+            (int(driver_id),)).fetchone()
+    except Exception:
+        return None
+    return dict(r) if r else None
+
+
+def on_shift(db, driver_id):
+    return driver_shift(db, driver_id) is not None
+
+
+def start_driver_shift(db, driver_id, ip="", user=""):
+    """السواق بيبدأ شيفته من صفحته. من غير شيفت مفيش طلبات بتوصل له."""
+    d = get_driver(db, driver_id)
+    if not d:
+        raise ValueError("السواق مش موجود")
+    if not int(d.get("active") or 0):
+        raise ValueError("حسابك موقوف — كلّم الصيدلية")
+    cur = driver_shift(db, driver_id)
+    if cur:
+        return cur
+    db.conn.execute(
+        "INSERT INTO delivery_driver_shifts (driver_id, branch_id, started_at, start_ip)"
+        " VALUES (?,?,?,?)",
+        (int(driver_id), d.get("branch_id"), _now(), ip or ""))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        db.audit(user or display_name(d), "delivery_driver_shift_start",
+                 "%s" % (display_name(d) or driver_id))
+    return driver_shift(db, driver_id)
+
+
+def end_driver_shift(db, driver_id, ip="", user=""):
+    """السواق قفل شيفته — الطلبات بقت مش بتوصل له."""
+    cur = driver_shift(db, driver_id)
+    if not cur:
+        return False
+    db.conn.execute(
+        "UPDATE delivery_driver_shifts SET ended_at=?, end_ip=? WHERE id=?",
+        (_now(), ip or "", cur["id"]))
+    db.conn.commit()
+    if hasattr(db, "audit"):
+        d = get_driver(db, driver_id) or {}
+        db.audit(user or display_name(d), "delivery_driver_shift_end",
+                 "%s" % (display_name(d) or driver_id))
+    return True
+
+
+def shift_summary(db):
+    """مين على الشيفت دلوقتي — بيتعرض على شاشة الصيدلية."""
+    out = []
+    for d in list_drivers(db, active_only=True):
+        if on_shift(db, d["id"]):
+            out.append(display_name(d) or d.get("full_name") or str(d["id"]))
+    return out
+
+
 # ---------------------------------------------------------------- طلبات
 def next_order_no(db, when=None):
     day = (when or _today()).replace("-", "")
@@ -281,6 +415,17 @@ def create_order(db, items, customer_name="", phone="", address="", area="",
         raise ValueError(_licence_block)
     if not items:
         raise ValueError("الطلبية فاضية")
+    # v7.40: الطلبية بتتسجل على فرع اللي دخلها، عشان تتقدم لسواقين الفرع
+    # ده بس. الصيدلية اللي على فرع واحد: الفرع الوحيد. مفيش فروع: NULL.
+    if branch_id is None:
+        try:
+            branch_id = db.user_branch_id(entered_by) if entered_by else None
+        except Exception:
+            branch_id = None
+        if branch_id is None:
+            _act = _active_branch_ids(db)
+            if len(_act) == 1:
+                branch_id = _act[0]
     subtotal = 0.0
     for it in items:
         subtotal += float(it.get("line_total") or 0)
@@ -1557,8 +1702,17 @@ def pending_offers(db, driver_id, limit=40):
 
     broadcast: أي طلبية لسه من غير سواق. assign: الطلبات المسندة له بس.
     اللي رفضها أو قبلها مش بترجع له تاني.
+
+    v7.40: وكمان لازم السواق يكون في شيفت مفتوح، والطلبيه تكون من فرعه —
+    عشان طلبية فرع تاني (بعنوان العميل وتليفونه وأدويته) ما توصلش لسواق
+    مش بتاعها. الحساب الموقوف مش بياخد طلبات زي الأول.
     """
     if not driver_id:
+        return []
+    drv = get_driver(db, driver_id)
+    if not drv or not int(drv.get("active") or 0):
+        return []
+    if not on_shift(db, driver_id):
         return []
     try:
         if dispatch_mode(db) == DISPATCH_ASSIGN:
@@ -1574,7 +1728,15 @@ def pending_offers(db, driver_id, limit=40):
     except Exception:
         return []
     done = _offer_ids(db, driver_id, "accepted") | _offer_ids(db, driver_id, "declined")
-    return [dict(r) for r in rows if int(r["id"]) not in done]
+    out = []
+    for r in rows:
+        d = dict(r)
+        if int(d["id"]) in done:
+            continue
+        if not same_branch(db, drv.get("branch_id"), d.get("branch_id")):
+            continue
+        out.append(d)
+    return out
 
 
 def my_open_orders(db, driver_id, limit=40):
@@ -1608,6 +1770,15 @@ def accept_order(db, order_id, driver_id, user="", ip=""):
     if o.get("driver_id") and int(o["driver_id"]) != int(driver_id):
         other = get_driver(db, o["driver_id"]) or {}
         raise ValueError("الطلبية دي خدها %s قبلك" % (display_name(other) or "سواق تاني"))
+    # v7.40: نفس شرط العرض بالظبط — من غير كده سواق على فرع تاني يقدر
+    # يقبل طلبية مش بتاعته لو رقمها وصله، أو سواق مش في شيفت يقبل.
+    _drv = get_driver(db, driver_id)
+    if not _drv:
+        raise ValueError("السواق مش موجود")
+    if not on_shift(db, driver_id):
+        raise ValueError("مش في شيفت — ابدأ الشيفت من صفحتك الأول")
+    if not same_branch(db, _drv.get("branch_id"), o.get("branch_id")):
+        raise ValueError("الطلبية دي لفرع تاني — مش بتتقدم لك")
     try:
         cur = db.conn.execute(
             "UPDATE delivery_orders SET driver_id=?, accepted_at=?"
@@ -1683,13 +1854,19 @@ def unaccepted_summary(db, warn_minutes=None):
     warn = int(UNACCEPTED_WARN_MIN if warn_minutes is None else warn_minutes)
     try:
         rows = db.conn.execute(
-            "SELECT entered_at, created_at FROM delivery_orders"
+            "SELECT entered_at, created_at, branch_id FROM delivery_orders"
             " WHERE driver_id IS NULL AND status IN ('new','preparing','ready')").fetchall()
     except Exception:
-        return {"count": 0, "oldest_min": 0, "late": 0, "warn_min": warn}
+        return {"count": 0, "oldest_min": 0, "late": 0, "warn_min": warn,
+                "no_branch": 0}
     ages = [minutes_since((r["entered_at"] or r["created_at"] or "")) for r in rows]
+    # v7.40: طلبية من غير فرع في صيدلية متعددة الفروع مش بتوصل لحد — الصيدلي
+    # لازم يشوفها بدل ما تفضل واقفة من غير سبب ظاهر.
+    multi = len(_active_branch_ids(db)) > 1
+    no_branch = sum(1 for r in rows if multi and r["branch_id"] is None)
     return {"count": len(ages), "oldest_min": max(ages) if ages else 0,
-            "late": sum(1 for m in ages if m >= warn), "warn_min": warn}
+            "late": sum(1 for m in ages if m >= warn), "warn_min": warn,
+            "no_branch": no_branch}
 
 
 def unaccepted_count(db):
