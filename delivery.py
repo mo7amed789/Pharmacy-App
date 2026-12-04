@@ -1421,3 +1421,218 @@ def settlements_for_shift(db, shift_id):
         "SELECT * FROM delivery_cash WHERE shift_id=? ORDER BY id DESC",
         (shift_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+# ------------------------------------------------- العرض والقبول (v7.38)
+# الطلبية اللي الصيدلي بيدخلها بقت توصل لموبايل السواق على صفحة /driver،
+# وهو اللي بيقبلها. مفيش إنترنت ومفيش خدمة إشعارات: الموبايل بيسأل سيرفر
+# الصيدلية نفسه كل ٤ ثواني على شبكة الهوت سبوت. القبول بيتسجل في
+# delivery_offers وسطر في سجل النشاط، والكاش لسه بيتحسب وقت التسليم.
+K_DISPATCH = "delivery_dispatch"        # broadcast | assign
+DISPATCH_BROADCAST = "broadcast"
+DISPATCH_ASSIGN = "assign"
+DISPATCH_MODES = (DISPATCH_BROADCAST, DISPATCH_ASSIGN)
+AR_DISPATCH = {
+    DISPATCH_BROADCAST: "كل السواقين الشغالين يشوفوا الطلبية، وأول واحد يقبلها بياخدها",
+    DISPATCH_ASSIGN: "الصيدلي بيسند الطلبية لسواق واحد، وهو بس اللي يشوفها",
+}
+OFFER_OPEN_STATUSES = ("new", "preparing", "ready")
+
+
+def dispatch_mode(db):
+    """طريقة التوزيع للصيدلية دي. الافتراضي: الكل يشوف وأول واحد يقبل."""
+    try:
+        m = str(db.get_setting(K_DISPATCH, DISPATCH_BROADCAST) or "").strip()
+    except Exception:
+        m = DISPATCH_BROADCAST
+    return m if m in DISPATCH_MODES else DISPATCH_BROADCAST
+
+
+def set_dispatch_mode(db, mode, user=""):
+    mode = str(mode or "").strip()
+    if mode not in DISPATCH_MODES:
+        raise ValueError("طريقة التوزيع غير معروفة")
+    old = dispatch_mode(db)
+    db.set_setting(K_DISPATCH, mode)
+    if old != mode:
+        try:
+            db.audit(user or "", "delivery_dispatch_mode", "%s -> %s" % (old, mode))
+        except Exception:
+            pass
+    return mode
+
+
+def _offer_ids(db, driver_id, action):
+    try:
+        rows = db.conn.execute(
+            "SELECT order_id FROM delivery_offers WHERE driver_id=? AND action=?",
+            (driver_id, action)).fetchall()
+    except Exception:
+        return set()
+    return {int(r[0]) for r in rows if r[0] is not None}
+
+
+def pending_offers(db, driver_id, limit=40):
+    """الطلبات اللي السواق ده يقدر يقبلها دلوقتي — الأقدم الأول.
+
+    broadcast: أي طلبية لسه من غير سواق. assign: الطلبات المسندة له بس.
+    اللي رفضها أو قبلها مش بترجع له تاني.
+    """
+    if not driver_id:
+        return []
+    try:
+        if dispatch_mode(db) == DISPATCH_ASSIGN:
+            rows = db.conn.execute(
+                "SELECT * FROM delivery_orders WHERE driver_id=?"
+                " AND status IN ('new','preparing','ready') ORDER BY id ASC LIMIT ?",
+                (driver_id, int(limit))).fetchall()
+        else:
+            rows = db.conn.execute(
+                "SELECT * FROM delivery_orders WHERE (driver_id IS NULL OR driver_id=?)"
+                " AND status IN ('new','preparing','ready') ORDER BY id ASC LIMIT ?",
+                (driver_id, int(limit))).fetchall()
+    except Exception:
+        return []
+    done = _offer_ids(db, driver_id, "accepted") | _offer_ids(db, driver_id, "declined")
+    return [dict(r) for r in rows if int(r["id"]) not in done]
+
+
+def my_open_orders(db, driver_id, limit=40):
+    """الطلبات اللي مع السواق أو مستنية ياخدها — لصفحته."""
+    if not driver_id:
+        return []
+    try:
+        rows = db.conn.execute(
+            "SELECT * FROM delivery_orders WHERE driver_id=?"
+            " AND status IN ('new','preparing','ready','out') ORDER BY id ASC LIMIT ?",
+            (driver_id, int(limit))).fetchall()
+    except Exception:
+        return []
+    return [dict(r) for r in rows]
+
+
+def accept_order(db, order_id, driver_id, user="", ip=""):
+    """السواق بيقبل الطلبية من موبايله. أول واحد بس بيكسب.
+
+    التحديث شرطي (driver_id فاضي أو بتاعه هو) فسواقين على نفس الطلبية في
+    نفس اللحظة: واحد بس بيتسجل، والتاني بياخد جملة مفهومة بدل ما يفتكر
+    إنه شايل طلبية مش بتاعته. الحالة مبتتغيرش هنا — التحضير والاستلام
+    زي ما هما، والكاش بيتحسب وقت التسليم بس.
+    """
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o["status"] not in OFFER_OPEN_STATUSES:
+        raise ValueError("الطلبية دي مش متاحة للقبول (حالتها: %s)"
+                         % AR_STATUS.get(o["status"], o["status"]))
+    if o.get("driver_id") and int(o["driver_id"]) != int(driver_id):
+        other = get_driver(db, o["driver_id"]) or {}
+        raise ValueError("الطلبية دي خدها %s قبلك" % (display_name(other) or "سواق تاني"))
+    try:
+        cur = db.conn.execute(
+            "UPDATE delivery_orders SET driver_id=?, accepted_at=?"
+            " WHERE id=? AND (driver_id IS NULL OR driver_id=?)"
+            " AND status IN ('new','preparing','ready')",
+            (driver_id, _now(), order_id, driver_id))
+        if cur.rowcount != 1:
+            try:
+                db.conn.rollback()
+            except Exception:
+                pass
+            fresh = get_order(db, order_id) or {}
+            other = get_driver(db, fresh.get("driver_id") or 0) or {}
+            raise ValueError("الطلبية دي خدها %s قبلك"
+                             % (display_name(other) or "سواق تاني"))
+        db.conn.execute(
+            "INSERT OR IGNORE INTO delivery_offers (order_id, driver_id, action, ip, created_at)"
+            " VALUES (?,?,'accepted',?,?)", (order_id, driver_id, ip or "", _now()))
+        db.conn.commit()
+    except Exception:
+        try:
+            db.conn.rollback()
+        except Exception:
+            pass
+        raise
+    try:
+        db.audit(user or "", "delivery_order_accepted",
+                 "%s -> driver %s" % (o.get("order_no") or order_id, driver_id))
+    except Exception:
+        pass
+    return get_order(db, order_id)
+
+
+def decline_order(db, order_id, driver_id, user="", ip=""):
+    """السواق رفض الطلبية — بتتشال من قايمته، وباقي السواقين لسه بيشوفوها."""
+    o = get_order(db, order_id)
+    if not o:
+        raise ValueError("الطلبية مش موجودة")
+    if o.get("driver_id") and int(o["driver_id"]) != int(driver_id):
+        return False
+    db.conn.execute(
+        "INSERT OR IGNORE INTO delivery_offers (order_id, driver_id, action, ip, created_at)"
+        " VALUES (?,?,'declined',?,?)", (order_id, driver_id, ip or "", _now()))
+    db.conn.commit()
+    try:
+        db.audit(user or "", "delivery_order_declined",
+                 "%s <- driver %s" % (o.get("order_no") or order_id, driver_id))
+    except Exception:
+        pass
+    return True
+
+
+# v7.38: بعد كام دقيقة من غير قبول، الصيدلي لازم يشوف إن الطلبية واقفة.
+UNACCEPTED_WARN_MIN = 5
+
+
+def minutes_since(iso_text):
+    """كام دقيقة عدّت من وقت مكتوب ISO (سالب = 0، نص غلط = 0)."""
+    try:
+        from datetime import datetime as _dt
+        t = _dt.fromisoformat(str(iso_text or "").strip()[:19])
+        return max(0, int((_dt.now() - t).total_seconds() // 60))
+    except Exception:
+        return 0
+
+
+def unaccepted_summary(db, warn_minutes=None):
+    """كام طلبية مفتوحة لسه من غير سواق، وأقدمها بقالها قد إيه.
+
+    اللي بيظهر على شاشة الصيدلية: العدد + عمر أقدم طلبية + كام واحدة عدّت
+    حد التحذير. مفيش أي إجراء تلقائي — الصيدلي هو اللي بيكلم السواقين.
+    """
+    warn = int(UNACCEPTED_WARN_MIN if warn_minutes is None else warn_minutes)
+    try:
+        rows = db.conn.execute(
+            "SELECT entered_at, created_at FROM delivery_orders"
+            " WHERE driver_id IS NULL AND status IN ('new','preparing','ready')").fetchall()
+    except Exception:
+        return {"count": 0, "oldest_min": 0, "late": 0, "warn_min": warn}
+    ages = [minutes_since((r["entered_at"] or r["created_at"] or "")) for r in rows]
+    return {"count": len(ages), "oldest_min": max(ages) if ages else 0,
+            "late": sum(1 for m in ages if m >= warn), "warn_min": warn}
+
+
+def unaccepted_count(db):
+    """كام طلبية مفتوحة لسه من غير سواق — للعرض على شاشة الصيدلية."""
+    try:
+        row = db.conn.execute(
+            "SELECT COUNT(*) FROM delivery_orders WHERE driver_id IS NULL"
+            " AND status IN ('new','preparing','ready')").fetchone()
+    except Exception:
+        return 0
+    return int(row[0] or 0) if row else 0
+
+
+def accepted_label(db, order):
+    """نص جاهز لشاشة الصيدلية: مين قبل الطلبية وامتى."""
+    if not order:
+        return ""
+    did = order.get("driver_id")
+    if not did:
+        return ""
+    d = get_driver(db, did) or {}
+    name = display_name(d) or ("سواق #%s" % did)
+    at = str(order.get("accepted_at") or "").strip()
+    if at:
+        return "%s · %s" % (name, at[11:16] if len(at) >= 16 else at)
+    return name

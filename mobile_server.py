@@ -1319,6 +1319,9 @@ def _make_handler(db_path, req_log=None):
                 elif path in ("/icon-192.png", "/icon-512.png"):
                     # v6.2 PWA: home-screen icons.
                     self._serve_static(path[1:], "image/png")
+                elif path == "/api/driver/board":
+                    # v7.38: السواق بيسأل كل ٤ ثواني: في طلبية جديدة؟
+                    self._api_driver_board()
                 elif path == "/api/drugs":
                     self._api_drugs(parsed)
                 elif path == "/api/ref-search":
@@ -1386,6 +1389,9 @@ def _make_handler(db_path, req_log=None):
                     self._api_create_invoice()
                 elif path == "/api/drugs":
                     self._api_create_drug()
+                elif path in ("/api/driver/accept", "/api/driver/decline"):
+                    # v7.38: السواق قبل الطلبية أو رفضها من موبايله
+                    self._api_driver_decision(path.endswith("/accept"))
                 elif path == "/api/delivery/pickup":
                     # v6.72: السواق بيكتب رقم الطلبية + كوده، والنظام
                     # بيسجل مين استلم وامتى. كل محاولة بتتسجل في اللوج.
@@ -1645,6 +1651,178 @@ def _make_handler(db_path, req_log=None):
                 return False
             except Exception:
                 return True
+
+        # ------------------------------------------------ قبول السواق (v7.38)
+        def _driver_code_header(self, data=None):
+            code = str(self.headers.get("X-Driver-Code") or "").strip()
+            if not code and isinstance(data, dict):
+                code = str(data.get("code") or "").strip()
+            return code
+
+        def _driver_identity(self, data=None):
+            """(db, driver, error) — الكود هو اللي بيثبت مين السواق.
+
+            نفس حماية الاستلام: شبكة مسموحة، حد للمحاولات الغلط (قفل دقيقة
+            بعد ٥)، وكل محاولة فاشلة بتتسجل في delivery_pickup_log بالـIP.
+            """
+            if not self._driver_net_ok("/api/driver"):
+                return None, None, (403, {"error": net_blocked_sentence()})
+            if self._pin_locked():
+                return None, None, (429, {"error": "محاولات كتير غلط — استنى دقيقة"})
+            code = self._driver_code_header(data)
+            if not code:
+                return None, None, (401, {"error": "اكتب الكود بتاعك الأول"})
+            db = self._db()
+            try:
+                import delivery
+                driver = delivery.driver_by_code(db, code)
+            except Exception:
+                driver = None
+            if not driver:
+                try:
+                    import delivery as _d
+                    _d.log_pickup_fail(db, "", code, "bad code (board)", self._client_ip())
+                except Exception:
+                    pass
+                self._pin_failed()
+                try:
+                    db.close()
+                except Exception:
+                    pass
+                return None, None, (401, {"error": "الكود غلط — جرّب تاني أو كلّم الصيدلية"})
+            if not int(driver.get("active") or 0):
+                try:
+                    db.close()
+                except Exception:
+                    pass
+                return None, None, (403, {"error": "حسابك موقوف — كلّم الصيدلية"})
+            self._pin_succeeded()
+            return db, driver, None
+
+        def _driver_brief(self, db, o):
+            """الطلب كما بيظهر على موبايل السواق — كل التفاصيل اللي محتاجها
+            قبل ما يقبل: العميل، التليفون، العنوان، الأصناف، رسوم التوصيل."""
+            import delivery
+            try:
+                items = delivery.order_items(db, o["id"])
+            except Exception:
+                items = []
+            detail = []
+            for it in items:
+                name = str(it.get("free_text") or "").strip()
+                if not name and it.get("drug_id"):
+                    try:
+                        row = db.conn.execute(
+                            "SELECT trade_ar, trade_en FROM drugs WHERE id=?",
+                            (it.get("drug_id"),)).fetchone()
+                        if row:
+                            name = str(row["trade_ar"] or row["trade_en"] or "").strip()
+                    except Exception:
+                        name = ""
+                detail.append({
+                    "name": name or "صنف",
+                    "qty": float(it.get("qty_display") or 0),
+                    "price": round(float(it.get("unit_price") or 0), 2),
+                    "line": round(float(it.get("line_total") or 0), 2),
+                })
+            entered = str(o.get("entered_at") or "")
+            waited = 0
+            try:
+                waited = int(max(0, (time.time() - time.mktime(
+                    time.strptime(entered[:19], "%Y-%m-%dT%H:%M:%S"))) // 60))
+            except Exception:
+                waited = 0
+            return {
+                "id": o.get("id"),
+                "order_no": o.get("order_no") or "",
+                "customer": o.get("customer_name") or "",
+                "area": o.get("area") or "",
+                "address": o.get("address") or "",
+                "items": len(items),
+                "items_detail": detail,
+                "phone": o.get("phone") or "",
+                "delivery_fee": round(float(o.get("delivery_fee") or 0), 2),
+                "subtotal": round(float(o.get("subtotal") or 0), 2),
+                "total": round(float(o.get("total") or 0), 2),
+                "cod": str(o.get("payment_mode") or "cod") == "cod",
+                "status": o.get("status") or "",
+                "status_ar": delivery.AR_STATUS.get(o.get("status") or "",
+                                                    o.get("status") or ""),
+                "accepted_at": o.get("accepted_at") or "",
+                "waiting_min": waited,
+            }
+
+        def _driver_board_payload(self, db, driver):
+            import delivery
+            offers = delivery.pending_offers(db, driver["id"])
+            mine = delivery.my_open_orders(db, driver["id"])
+            return {
+                "ok": True,
+                "driver": delivery.display_name(driver),
+                "mode": delivery.dispatch_mode(db),
+                "offers": [self._driver_brief(db, o) for o in offers],
+                "mine": [self._driver_brief(db, o) for o in mine],
+                "server_time": time.strftime("%H:%M:%S"),
+            }
+
+        def _api_driver_board(self):
+            """GET /api/driver/board — كل اللي السواق محتاجه في سؤال واحد."""
+            db, driver, err = self._driver_identity()
+            if err:
+                self._send_json(err[0], err[1])
+                return
+            try:
+                self._send_json(200, self._driver_board_payload(db, driver))
+            finally:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+
+        def _api_driver_decision(self, accept=True):
+            """POST /api/driver/accept|decline {"order_id": int, "code": str}."""
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 4096:
+                    raise ValueError()
+                data = json.loads(self.rfile.read(n).decode("utf-8"))
+                order_id = int(data.get("order_id") or 0)
+            except (ValueError, TypeError):
+                self._send_json(400, {"error": "البيانات غير صالحة"})
+                return
+            db, driver, err = self._driver_identity(data if isinstance(data, dict) else None)
+            if err:
+                self._send_json(err[0], err[1])
+                return
+            try:
+                import delivery
+                if not order_id:
+                    self._send_json(400, {"error": "الطلبية مش محددة"})
+                    return
+                try:
+                    if accept:
+                        fresh = delivery.accept_order(
+                            db, order_id, driver["id"],
+                            user=delivery.display_name(driver) or "driver",
+                            ip=self._client_ip())
+                    else:
+                        delivery.decline_order(
+                            db, order_id, driver["id"],
+                            user=delivery.display_name(driver) or "driver",
+                            ip=self._client_ip())
+                        fresh = delivery.get_order(db, order_id) or {}
+                except ValueError as e:
+                    self._send_json(409, {"error": str(e)})
+                    return
+                payload = self._driver_board_payload(db, driver)
+                payload["order"] = self._driver_brief(db, fresh) if fresh else None
+                payload["accepted"] = bool(accept)
+                self._send_json(200, payload)
+            finally:
+                try:
+                    db.close()
+                except Exception:
+                    pass
 
         def _api_delivery_pickup(self):
             """v6.72: POST /api/delivery/pickup {"order_no": str, "code": str}.
