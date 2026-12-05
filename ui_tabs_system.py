@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QProgressBar,
     QVBoxLayout,
     QRadioButton,
@@ -1700,13 +1701,13 @@ class SystemTabsMixin:
             rf.addWidget(self.cb_remote_level)
             b_rp = PushButton("👁️ اعرض ما سيُرسل ووجهته")
             b_rp.clicked.connect(self.remote_preview)
-            b_re = PrimaryPushButton("✅ تفعيل")
-            b_re.clicked.connect(self.remote_enable)
+            self.b_re_remote = PrimaryPushButton("✅ تفعيل")
+            self.b_re_remote.clicked.connect(self.remote_enable)
             b_rd = PushButton("⛔ إيقاف")
             b_rd.clicked.connect(self.remote_disable)
             b_rk = PushButton("🔑 مفتاح الإيميل")
             b_rk.clicked.connect(self.remote_set_email_key)
-            for b in (b_rp, b_re, b_rd, b_rk):
+            for b in (b_rp, self.b_re_remote, b_rd, b_rk):
                 rf.addWidget(b)
             rf.addStretch(1)
             l_rm.addLayout(rf)
@@ -2751,6 +2752,93 @@ class SystemTabsMixin:
             self.lbl_remote.setText(remote_monitor.status_text(self.db))
             if remote_monitor.is_enabled(self.db):
                 self.cb_remote_level.setCurrentText(remote_monitor.level(self.db))
+            # v7.43: الزرار بيقول اللي هو هيعمله. لو مفيش إعداد، الضغط عليه
+            # بيشرح إزاي تتفعّل بدل ما يطلع رسالة خطأ.
+            btn = getattr(self, "b_re_remote", None)
+            if btn is not None:
+                btn.setText("✅ تفعيل" if self._remote_configured() else "❔ إزاي تفعّل؟")
+        except Exception:
+            pass
+
+    def _remote_configured(self):
+        """فيه إعداد للمتابعة (ملف remote_monitor.json أو بلوك الإيميل)؟"""
+        try:
+            import remote_monitor
+            if remote_monitor.load_config() is not None:
+                return True
+        except Exception:
+            pass
+        try:
+            import email_report
+            return email_report.load_email_cfg() is not None
+        except Exception:
+            return False
+
+    def remote_setup_help(self):
+        """v7.43: بدل رسالة خطأ جافة «ملف remote_monitor.json غير موجود أو
+        ناقص»، بنشرح إيه هي المتابعة عن بُعد، وإنها مش مفعّلة ومفيش حاجة
+        بتتبعت، وإزاي تتفعّل — ومعاها زرار ينشئ ملف الإعداد من المثال."""
+        try:
+            import remote_monitor
+            cfg_file = remote_monitor.config_path()
+        except Exception:
+            cfg_file = ""
+        exists = bool(cfg_file) and os.path.exists(cfg_file)
+        txt = (
+            "«المتابعة عن بُعد» اختيارية وللمالك بس. لو فعّلتها، البرنامج يبعت "
+            "سجل النشاط (مين عمل إيه وامتى) لمشروع Supabase بتاعك انت، وتقدر "
+            "تتابع من الموبايل أو من أي متصفح.\n\n"
+            "دلوقتي هي مش مفعّلة، ومفيش أي حاجة بتتبعت، والبرنامج شغال محلياً عادي.\n\n"
+            "عشان تفعّلها:\n"
+            "1) شغّل ملف docs/supabase_owner_monitor.sql في مشروعك على Supabase.\n"
+            "2) حط في ملف remote_monitor.json رابط المشروع والمفتاح وإيميل الجهاز.\n"
+            "3) ارجع هنا واضغط «تفعيل»، واختار مستوى التفاصيل (ملخص أو كامل)."
+        )
+        if exists:
+            txt += "\n\nالملف موجود هنا:\n%s" % cfg_file
+        box = QMessageBox(self)
+        box.setWindowTitle("المتابعة عن بُعد")
+        box.setIcon(QMessageBox.Information)
+        box.setText(txt)
+        b_make = box.addButton("أنشئ ملف الإعداد", QMessageBox.AcceptRole) if not exists else None
+        b_open = box.addButton("افتح الملف", QMessageBox.AcceptRole) if exists else None
+        box.addButton("مش دلوقتي", QMessageBox.RejectRole)
+        box.exec()
+        if b_make is not None and box.clickedButton() is b_make:
+            self._remote_create_config()
+        elif b_open is not None and box.clickedButton() is b_open:
+            self._remote_open_config()
+
+    def _remote_create_config(self):
+        """بينسخ remote_monitor.example.json لـ remote_monitor.json (لو مش
+        موجود) وبيفتحه عشان يتحط فيه بيانات المشروع."""
+        import remote_monitor
+        cfg_file = remote_monitor.config_path()
+        example = os.path.join(os.path.dirname(cfg_file), "remote_monitor.example.json")
+        try:
+            if not os.path.exists(cfg_file):
+                if not os.path.exists(example):
+                    raise IOError(example)
+                shutil.copyfile(example, cfg_file)
+        except Exception as e:
+            messagebox.showerror("المتابعة عن بُعد",
+                                 "تعذّر إنشاء الملف: %s" % type(e).__name__, parent=self)
+            return
+        self._remote_open_config()
+        messagebox.showinfo(
+            "المتابعة عن بُعد",
+            "اتعمل الملف:\n%s\n\nاكتب فيه رابط مشروعك على Supabase والمفتاح "
+            "وإيميل الجهاز، واحفظ، وبعدها اضغط «تفعيل»." % cfg_file, parent=self)
+        self.remote_refresh()
+
+    def _remote_open_config(self):
+        import remote_monitor
+        cfg_file = remote_monitor.config_path()
+        try:
+            if os.name == "nt":
+                os.startfile(cfg_file)   # noqa: S606
+            else:
+                webbrowser.open("file://" + cfg_file)
         except Exception:
             pass
 
@@ -2785,10 +2873,9 @@ class SystemTabsMixin:
         messagebox.showinfo("ما الذي سيُرسل", txt, parent=self)
 
     def remote_enable(self):
-        import remote_monitor
-        import email_report as _er
-        if remote_monitor.load_config() is None and _er.load_email_cfg() is None:
-            messagebox.showerror("المتابعة عن بعد", "ملف remote_monitor.json غير موجود أو ناقص.", parent=self)
+        # v7.43: مش رسالة خطأ — شرح إيه هي وإزاي تتفعّل (ومفيش أي حاجة بتتبعت).
+        if not self._remote_configured():
+            self.remote_setup_help()
             return
         _pv, txt = self._remote_preview_text()
         if not messagebox.askyesno("تفعيل المتابعة عن بعد", txt + "\n\nتفعيل الإرسال التلقائي من الآن؟", parent=self):
