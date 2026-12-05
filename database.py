@@ -2832,6 +2832,20 @@ class DB:
         return (_verify_password("admin123", row["password_hash"])
                 or _verify_password("cashier123", row["password_hash"]))
 
+    def needs_password_change(self, username):
+        """هل الحساب ده لازم يغيّر كلمة السر قبل ما يدخل؟
+
+        v7.44: غير كلمات السر الافتراضية، فيه كلمة سر مؤقتة بتيجي من
+        reset_admin_password.py — بتتحط لها علامة لكل حساب في الإعدادات
+        (force_pw_change:<username>) وبتتشال أول ما كلمة السر تتغيّر.
+        """
+        try:
+            if self.get_setting("force_pw_change:%s" % username.strip(), "") == "1":
+                return True
+        except Exception:
+            pass
+        return self.is_default_password(username)
+
     # ---------- v6.88: كلمات سر أول تشغيل ----------
     FIRST_RUN_USERS = ("admin", "cashier")
 
@@ -2881,6 +2895,12 @@ class DB:
         try:
             if self.get_setting("first_run_password_pending", "") == "1":
                 self.set_setting("first_run_password_pending", "0")
+        except Exception:
+            pass
+        # v7.44: كلمة السر المؤقتة اللي جاية من reset_admin_password.py
+        try:
+            if self.get_setting("force_pw_change:%s" % username, "") == "1":
+                self.set_setting("force_pw_change:%s" % username, "0")
         except Exception:
             pass
         self._audit_row(self.actor or username, "password_changed", username, entity="user", entity_id=username)

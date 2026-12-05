@@ -1135,8 +1135,10 @@ def _make_handler(db_path, req_log=None):
                 user = db.authenticate(username, password)
                 if user:
                     user = dict(db.conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())
-                if user and db.is_default_password(user["username"]):
-                    self._send_json(403, {"error": "غيّر كلمة المرور الافتراضية من الكمبيوتر أولاً"})
+                # v7.44: كلمة السر المؤقتة (من reset_admin_password.py) كمان
+                # لازم تتغير من الكمبيوتر قبل أي دخول من الموبايل.
+                if user and db.needs_password_change(user["username"]):
+                    self._send_json(403, {"error": "غيّر كلمة المرور المؤقتة من الكمبيوتر أولاً"})
                     return
             finally:
                 db.close()

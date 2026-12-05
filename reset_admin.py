@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""reset_admin.py — كلمة سر جديدة للمدير من غير ما تفتح البرنامج.
+"""reset_admin.py — إعادة ضبط كاملة (زي أول تشغيل) من غير ما تفتح البرنامج.
 
 بيتشغّل من مجلد البرنامج بأمر واحد:
 
@@ -7,7 +7,11 @@
 
 بيراجع أول حاجة: بياخد نسخة احتياطية من قاعدة البيانات جانبها، بعدين
 بيمسح حسابات الموظفين كلها، ويعمل من جديد حسابين admin و cashier بكلمات
-سر عشوائية، ويطبعهم على الشاشة.
+سر عشوائية، ويطبعهم على الشاشة — كله في معاملة واحدة، فمستحيل يخلي
+الصيدلية من غير حسابات.
+
+ده آخر حل. لو انت عايز كلمة سر جديدة للمدير بس وكل الحسابات التانية
+تفضل زي ما هي، استخدم reset_admin_password.py.
 
 خيارات:
     --yes        من غير سؤال تأكيد
@@ -48,7 +52,7 @@ def _say(text=""):
 
 def _header():
     _say(BAR)
-    _say("  كلمة سر جديدة للمدير — Pharmacy-App")
+    _say("  إعادة ضبط كاملة (زي أول تشغيل) — Pharmacy-App")
     _say(BAR)
 
 
@@ -69,39 +73,47 @@ def backup_db(path):
     return target
 
 
-def wipe_users(path):
+def full_reset(path):
+    """إعادة ضبط كاملة في معاملة واحدة: مسح كل الحسابات وعمل admin و cashier.
+
+    v7.44: قبل كده كان المسح بيتعمل ويتعمله commit لوحده، وبعدين القاعدة
+    بتتفتح تاني عشان تعمل الحسابات. لو حصل أي فشل في النص، الصيدلية كانت
+    تفضل من غير أي حساب. دلوقتي المسح والإنشاء في معاملة واحدة: يا الاتنين
+    بيحصلوا، يا مفيش حاجة اتغيرت خالص.
+
+    بيرجع {"admin": pw, "cashier": pw}.
+    """
+    from database import _hash, _random_password
+    admin_pw = _random_password()
+    cashier_pw = _random_password()
     conn = sqlite3.connect(path)
+    conn.isolation_level = None
     try:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM users")
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def reseed_and_read(path):
-    """بتفتح القاعدة بالبرنامج نفسه عشان يعمل الحسابات من جديد."""
-    from database import DB
-    db = DB(path=path)
-    try:
-        creds = {}
+        conn.execute(
+            "INSERT INTO users (username, password_hash, role, full_name) VALUES (?,?,?,?)",
+            ("admin", _hash(admin_pw), "admin", "المدير"))
+        conn.execute(
+            "INSERT INTO users (username, password_hash, role, full_name) VALUES (?,?,?,?)",
+            ("cashier", _hash(cashier_pw), "cashier", "الكاشير"))
+        for key, value in (("first_run_credentials",
+                            json.dumps({"admin": admin_pw, "cashier": cashier_pw})),
+                           ("first_run_password_pending", "1")):
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value))
+        conn.execute("COMMIT")
+    except Exception:
         try:
-            raw = db.get_setting("first_run_credentials", "")
-            if raw:
-                creds = json.loads(raw) or {}
-        except Exception:
-            creds = {}
-        if not creds:
-            try:
-                creds = db.rotate_first_run_passwords() or {}
-            except Exception:
-                creds = {}
-        try:
-            db.set_setting("first_run_password_pending", "1")
+            conn.execute("ROLLBACK")
         except Exception:
             pass
-        return {u: str(creds[u]) for u in ("admin", "cashier") if creds.get(u)}
+        raise
     finally:
-        db.close()
+        conn.close()
+    return {"admin": admin_pw, "cashier": cashier_pw}
 
 
 def main(argv=None):
@@ -123,12 +135,18 @@ def main(argv=None):
         _say("أو قول للبرنامج مكانها: python reset_admin.py --db \"المسار\"")
         return 2
 
+    _say("ده مش استرجاع كلمة سر — ده إعادة ضبط كاملة زي أول تشغيل:")
     _say("اللي هيحصل:")
     _say("  ١. نسخة احتياطية من قاعدة البيانات جانب الملف الأصلي (أمان).")
-    _say("  ٢. حسابات الموظفين كلها بتتمسح — admin و cashier بيتعملوا من جديد.")
+    _say("  ٢. كل حسابات الموظفين بتتمسح (مش المدير بس) — admin و cashier")
+    _say("     بيتعملوا من جديد في نفس اللحظة، في معاملة واحدة.")
     _say("  ٣. كلمتين سر عشوائية جداد بيتطبعوا هنا على الشاشة.")
     _say("")
-    _say("مهم: أي حساب موظف انت عامله هيتشال. الفواتير والتقارير مش بتتأثر.")
+    _say("مهم: أي حساب موظف انت عامله هيتشال، ولازم تعمله تاني من البرنامج.")
+    _say("الفواتير والتقارير مش بتتأثر.")
+    _say("")
+    _say("لو انت عايز كلمة سر جديدة للمدير بس، والحسابات التانية تفضل زي ما هي:")
+    _say("  python reset_admin_password.py")
     _say("")
 
     if not args.yes:
@@ -149,16 +167,10 @@ def main(argv=None):
         return 3
 
     try:
-        wipe_users(path)
+        creds = full_reset(path)
     except Exception as exc:
-        _say("مش عارف أمسح الحسابات (%s) — قاعدة البيانات زي ما هي." % exc)
-        return 3
-
-    try:
-        creds = reseed_and_read(path)
-    except Exception as exc:
-        _say("حصلت مشكلة وأنا بعمل الحسابات الجديدة: %s" % exc)
-        _say("افتح البرنامج — لو فيه مشكلة قول للمبرمج، والنسخة الاحتياطية موجودة.")
+        _say("حصلت مشكلة (%s) — اترجع كل حاجة، والحسابات القديمة زي ما هي." % exc)
+        _say("النسخة الاحتياطية موجودة برضه لو احتجتها.")
         return 3
 
     if not creds:

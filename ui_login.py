@@ -24,7 +24,7 @@ def force_password_change_dialog(parent, db, user, old_password=None):
     changed = {"ok": False}
 
     dlg = QDialog(parent)
-    dlg.setWindowTitle("غيّر كلمة المرور الافتراضية")
+    dlg.setWindowTitle("غيّر كلمة المرور المؤقتة")
     dlg.setLayoutDirection(Qt.RightToLeft)
     dlg.setStyleSheet(ui_theme.window_qss())
     dlg.setModal(True)
@@ -33,13 +33,13 @@ def force_password_change_dialog(parent, db, user, old_password=None):
     lay.setContentsMargins(24, 18, 24, 18)
     lay.setSpacing(10)
 
-    title = SubtitleLabel("⚠️ كلمة مرور افتراضية")
+    title = SubtitleLabel("⚠️ كلمة مرور مؤقتة")
     title.setAlignment(Qt.AlignCenter)
     lay.addWidget(title)
 
     info = BodyLabel(
-        "أنت تدخل بكلمة المرور الافتراضية للبرنامج.\n"
-        "لحماية بيانات الصيدلية، يجب تغييرها الآن قبل الاستخدام."
+        "كلمة المرور اللي دخلت بيها مؤقتة (افتراضية أو من أداة استعادة كلمة السر).\n"
+        "لحماية بيانات الصيدلية، لازم تغيّرها الآن قبل الاستخدام."
     )
     info.setWordWrap(True)
     info.setAlignment(Qt.AlignCenter)
@@ -94,7 +94,7 @@ def force_password_change_dialog(parent, db, user, old_password=None):
     btn_cancel.clicked.connect(dlg.reject)
     lay.addWidget(btn_cancel)
 
-    hint = CaptionLabel("إغلاق هذه النافذة يعيدك لتسجيل الدخول — لن تدخل البرنامج\nبكلمة المرور الافتراضية.")
+    hint = CaptionLabel("إغلاق هذه النافذة يعيدك لتسجيل الدخول — لن تدخل البرنامج\nبكلمة المرور المؤقتة.")
     hint.setAlignment(Qt.AlignCenter)
     hint.setWordWrap(True)
     lay.addWidget(hint)
@@ -203,7 +203,7 @@ class LoginWindow(QDialog):
         self.btn_login.clicked.connect(self.try_login)
         body.addWidget(self.btn_login)
 
-        lbl_sec = CaptionLabel("أول دخول بكلمة مرور افتراضية يطلب تغييرها فوراً — لا تشارك كلمة مرورك مع أحد")
+        lbl_sec = CaptionLabel("أول دخول بكلمة مرور مؤقتة يطلب تغييرها فوراً — لا تشارك كلمة مرورك مع أحد")
         lbl_sec.setWordWrap(True)
         lbl_sec.setAlignment(Qt.AlignCenter)
         body.addWidget(lbl_sec)
@@ -231,7 +231,7 @@ class LoginWindow(QDialog):
         u = self.db.authenticate(username, entered)
         if u:
             self._log("login ok: user=%s role=%s" % (u["username"], u.get("role", "")))
-            if self.db.is_default_password(u["username"]):
+            if self.db.needs_password_change(u["username"]):
                 self._log("forced password change dialog opening for %s" % u["username"])
                 try:
                     ok = force_password_change_dialog(self, self.db, u, old_password=entered)
@@ -247,10 +247,10 @@ class LoginWindow(QDialog):
                     return
                 self._log("forced password change dialog closed ok=%s" % ok)
                 if not ok:
-                    self._show_notice("لم يتم تغيير كلمة المرور الافتراضية —\nيجب تغييرها قبل الدخول.")
+                    self._show_notice("لم يتم تغيير كلمة المرور المؤقتة —\nيجب تغييرها قبل الدخول.")
                     messagebox.showinfo(
                         "تنبيه",
-                        "لم يتم تغيير كلمة المرور الافتراضية.\nسجّل الدخول مرة أخرى وغيّرها قبل الاستخدام.",
+                        "لم يتم تغيير كلمة المرور المؤقتة.\nسجّل الدخول مرة أخرى وغيّرها قبل الاستخدام.",
                         parent=self,
                     )
                     self.e_pass.clear()

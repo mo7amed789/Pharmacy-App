@@ -75,7 +75,7 @@ Built with Python standard library only (Tkinter + SQLite) — no pip packages, 
 2. Download / clone this repository into a new folder, e.g. `C:\Users\mohamed\Desktop\pharmacy-enterprise`.
 3. Run `run.bat` **as administrator** the first time.
 4. First start creates the two accounts with **random passwords** — there is no built-in default. A large dialog titled «كلمات السر الأولى» shows `admin` and `cashier` with their passwords and a copy button; it stays on screen until you tick "I wrote them down", and it shows again on the next start if you close it without confirming. First login forces a password change for each account.
-   Lost them? Close the program and run `python reset_admin.py` in the program folder: it backs up `pharmacy.db`, recreates `admin` and `cashier` with fresh random passwords, prints them, and tells you to re-add any employee accounts in Settings → «➕ مستخدم جديد».
+   Lost them? Close the program and run `python reset_admin_password.py` in the program folder: it backs up `pharmacy.db`, gives the admin account a new random password, prints it, and keeps every other account, role, shift and invoice exactly as it was. A change is forced at the next login. If the accounts themselves are broken (not just the password), `python reset_admin.py` is the last resort: it does a full first-run reset in one transaction, which removes **every staff account** and recreates `admin` and `cashier` — then re-add staff in Settings → «➕ مستخدم جديد».
 5. Enter your real data in order: pharmacy name in Settings → drugs (or import CSV, see `drugs_template.csv`) → suppliers → credit customers → opening stock via a purchase invoice (batch + expiry + quantity) → test sale + print + backup + phone test.
 
 This is an **empty install**: 0 drugs, 0 sales, 0 customers. No real pharmacy data is shipped.
@@ -84,7 +84,7 @@ This is an **empty install**: 0 drugs, 0 sales, 0 customers. No real pharmacy da
 
 - Never commit `pharmacy.db`, `backups/`, `certs/`, `*.pem`, `*.log` or `DEFAULT_LOGINS.txt` — they are in `.gitignore` for a reason. Your live database stays on your own PC only.
 - The mobile PIN is stored in the local database and shown only to the admin on the PC. The QR code contains it — do not share a QR screenshot outside the pharmacy, and regenerate the PIN if it leaks.
-- There are no default passwords. The first-run passwords are shown once, are never written to a log, and must be changed on first login. If they are lost, `python reset_admin.py` issues new ones on the machine itself (nothing is recoverable remotely, and nothing is stored in plain text).
+- There are no default passwords. The first-run passwords are shown once, are never written to a log, and must be changed on first login. If they are lost, `python reset_admin_password.py` issues a new admin password on the machine itself (nothing is recoverable remotely, and nothing is stored in plain text). `python reset_admin.py` is a full first-run reset that removes all staff accounts; use it only when the accounts themselves are broken.
 
 ## Cloud sync (Supabase) — v6.11
 
